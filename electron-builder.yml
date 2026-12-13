@@ -52,7 +52,7 @@ linux:
   category: AudioVideo
   icon: assets/icon.png
   executableName: pretinho-audio
-  maintainer: Pretinho Audio contributors <noreply@thsouza.eng.br>
+  maintainer: ThHSzR <189394554+ThHSzR@users.noreply.github.com>
   synopsis: Downloads e conversão local de áudio
   desktop:
     entry:

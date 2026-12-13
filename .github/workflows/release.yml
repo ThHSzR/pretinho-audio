@@ -2,7 +2,6 @@ name: Build, test and release
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -25,7 +24,7 @@ jobs:
             label: Windows-x64
           - os: macos-15-intel
             label: macOS-x64
-          - os: macos-14
+          - os: macos-15
             label: macOS-arm64
           - os: ubuntu-24.04
             label: Linux-x64
@@ -56,6 +55,20 @@ jobs:
         run: npm run test:ui
       - run: npm audit --omit=dev
       - run: npm run build
+      - name: Smoke test packaged Linux app
+        if: runner.os == 'Linux'
+        run: |
+          export PRETINHO_TEST_EXECUTABLE="$(find "$PWD/dist" -maxdepth 2 -type f -name pretinho-audio | head -n 1)"
+          test -n "$PRETINHO_TEST_EXECUTABLE"
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:ui
+          for package in dist/*.deb; do dpkg-deb --info "$package"; done
+      - name: Smoke test packaged macOS app
+        if: runner.os == 'macOS'
+        run: |
+          export PRETINHO_TEST_EXECUTABLE="$(find "$PWD/dist" -type f -path '*/Contents/MacOS/Pretinho Audio' | head -n 1)"
+          test -n "$PRETINHO_TEST_EXECUTABLE"
+          npm run test:ui
+          for package in dist/*.dmg; do hdiutil verify "$package"; done
       - name: Install Windows package and verify Start menu
         if: runner.os == 'Windows'
         shell: pwsh

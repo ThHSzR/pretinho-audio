@@ -108,7 +108,7 @@ npm run setup
 npm start
 ```
 
-`setup` usa a versão yt-dlp fixada em `tools.json`, valida o executável com o SHA-256 oficial e copia o FFmpeg fornecido por `ffmpeg-static`. Não utiliza executáveis encontrados acidentalmente no PATH. O runtime JavaScript necessário ao yt-dlp vem do próprio Electron em modo Node. Os arquivos `bin/versions.json` e licenças entram no pacote.
+`setup` usa a versão yt-dlp fixada em `tools.json`, valida o executável com o SHA-256 oficial e prepara FFmpeg e FFprobe da distribuição `ffmpeg-static`. Não utiliza executáveis encontrados acidentalmente no PATH. O runtime JavaScript necessário ao yt-dlp vem do próprio Electron em modo Node. Os arquivos `bin/versions.json`, hashes dos auxiliares e licenças entram no pacote.
 
 ```bash
 npm test
