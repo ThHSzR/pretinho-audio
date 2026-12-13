@@ -6,6 +6,8 @@ O aplicativo e a interface são escritos em **Rust + egui**. A versão 2 substit
 
 ![Interface nativa do Pretinho Audio](assets/screenshot.png)
 
+[Primeira abertura](assets/primeira-abertura.png) · [Tema claro](assets/tema-claro.png) · [Testes e medições observados](VALIDACAO.md)
+
 ## Download
 
 Os pacotes prontos incluem yt-dlp, FFmpeg, FFprobe e QuickJS-NG. **Não é necessário instalar Rust, Python ou outras ferramentas para usar o programa.**
@@ -97,7 +99,7 @@ O AppImage exige FUSE no host. O tar.gz é uma alternativa portátil: extraia o 
 - O player depende dos codecs suportados pelo decoder nativo; alguns arquivos, especialmente Opus, podem exigir um player externo. A conversão e o arquivo final continuam disponíveis.
 - Acompanhamentos não rodam com o aplicativo fechado e só analisam as primeiras 5.000 entradas da fonte. Não há início com o sistema, sincronização em nuvem nem atualizador silencioso.
 - Os avisos de conclusão desta versão aparecem dentro do aplicativo. A disponibilidade da bandeja varia por desktop Linux.
-- Os executáveis de conversão representam boa parte do pacote. Os números de tamanho e consumo devem ser consultados no registro de validação, quando disponível; não há promessa de economia sem medição.
+- Os executáveis de conversão representam boa parte do pacote. Veja os [tamanhos e consumo medidos](VALIDACAO.md); os valores variam conforme a plataforma e a atividade.
 
 ## Compilar e testar
 
