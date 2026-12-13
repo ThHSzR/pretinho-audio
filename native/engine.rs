@@ -228,49 +228,7 @@ impl Engine {
     }
     pub fn add(self: &Arc<Self>, entries: Vec<Entry>) -> Result<(Vec<String>, usize)> {
         let mut s = self.state.lock().unwrap();
-        let settings = s.settings.clone();
-        settings.validate()?;
-        let mut ids = vec![];
-        let mut skipped = 0;
-        let mut existing: HashSet<String> = s
-            .jobs
-            .iter()
-            .filter(|j| {
-                matches!(
-                    j.status,
-                    Status::Queued | Status::Downloading | Status::Converting | Status::Paused
-                ) || (j.status == Status::Completed && j.output_path.is_file())
-            })
-            .map(|j| j.key.clone())
-            .collect();
-        for entry in entries {
-            if let Some(p) = &entry.local_path {
-                local_entry(p)?;
-            } else {
-                http_url(&entry.url)?;
-            }
-            let key = entry_key(&entry, &settings.format);
-            if !existing.insert(key.clone()) {
-                skipped += 1;
-                continue;
-            }
-            let id = id();
-            ids.push(id.clone());
-            s.jobs.push(Job {
-                entry,
-                id,
-                key,
-                options: settings.clone(),
-                status: if settings.auto_start {
-                    Status::Queued
-                } else {
-                    Status::Paused
-                },
-                message: "Pronta para começar".into(),
-                created_at: now(),
-                ..Default::default()
-            });
-        }
+        let (ids, skipped) = append_jobs(&mut s, entries)?;
         self.store.save(&s)?;
         drop(s);
         self.notify();
@@ -587,6 +545,41 @@ impl Engine {
         self.notify();
         Ok(())
     }
+    fn apply_subscription(self: &Arc<Self>, id: &str, found: &Inspection) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let Some(index) = state
+            .subscriptions
+            .iter()
+            .position(|sub| sub.id == id && sub.enabled)
+        else {
+            return Ok(());
+        };
+        let seen = state.subscriptions[index].seen.clone();
+        let fresh = found
+            .entries
+            .iter()
+            .filter(|entry| !seen.contains(&entry.url))
+            .cloned()
+            .collect();
+        append_jobs(&mut state, fresh)?;
+        let minutes = state.settings.subscription_minutes;
+        let sub = &mut state.subscriptions[index];
+        sub.seen.extend(
+            found
+                .entries
+                .iter()
+                .map(|entry| entry.url.clone())
+                .filter(|url| !seen.contains(url)),
+        );
+        sub.checked_at = now();
+        sub.error.clear();
+        sub.next_at = (chrono::Utc::now() + chrono::Duration::minutes(minutes as i64)).to_rfc3339();
+        self.store.save(&state)?;
+        drop(state);
+        self.notify();
+        self.pump();
+        Ok(())
+    }
     pub fn start_watcher(self: &Arc<Self>, clipboard: crossbeam_channel::Sender<String>) {
         let weak = Arc::downgrade(self);
         thread::spawn(move || {
@@ -646,36 +639,7 @@ impl Engine {
                     }
                     match result {
                         Ok(found) => {
-                            let fresh = found
-                                .entries
-                                .iter()
-                                .filter(|x| !sub.seen.contains(&x.url))
-                                .cloned()
-                                .collect();
-                            let added = e.add(fresh);
-                            let mut state = e.state.lock().unwrap();
-                            let minutes = state.settings.subscription_minutes;
-                            if let Some(current) =
-                                state.subscriptions.iter_mut().find(|x| x.id == sub.id)
-                            {
-                                if let Err(err) = added {
-                                    current.error = err.to_string();
-                                } else {
-                                    current.seen.extend(
-                                        found
-                                            .entries
-                                            .iter()
-                                            .map(|x| x.url.clone())
-                                            .filter(|x| !sub.seen.contains(x)),
-                                    );
-                                    current.checked_at = now();
-                                    current.error.clear();
-                                }
-                                current.next_at = (chrono::Utc::now()
-                                    + chrono::Duration::minutes(minutes as i64))
-                                .to_rfc3339();
-                            }
-                            if let Err(err) = e.store.save(&state) {
+                            if let Err(err) = e.apply_subscription(&sub.id, &found) {
                                 e.notice(err.to_string());
                             }
                         }
@@ -963,4 +927,88 @@ pub fn tag_file(
         return Err(e);
     }
     Ok(target)
+}
+
+fn append_jobs(s: &mut State, entries: Vec<Entry>) -> Result<(Vec<String>, usize)> {
+    for entry in &entries {
+        if let Some(path) = &entry.local_path {
+            local_entry(path)?;
+        } else {
+            http_url(&entry.url)?;
+        }
+    }
+    let settings = s.settings.clone();
+    settings.validate()?;
+    let mut ids = vec![];
+    let mut skipped = 0;
+    let mut existing: HashSet<String> = s
+        .jobs
+        .iter()
+        .filter(|j| {
+            matches!(
+                j.status,
+                Status::Queued | Status::Downloading | Status::Converting | Status::Paused
+            ) || (j.status == Status::Completed && j.output_path.is_file())
+        })
+        .map(|j| j.key.clone())
+        .collect();
+    for entry in entries {
+        let key = entry_key(&entry, &settings.format);
+        if !existing.insert(key.clone()) {
+            skipped += 1;
+            continue;
+        }
+        let id = id();
+        ids.push(id.clone());
+        s.jobs.push(Job {
+            entry,
+            id,
+            key,
+            options: settings.clone(),
+            status: if settings.auto_start {
+                Status::Queued
+            } else {
+                Status::Paused
+            },
+            message: "Pronta para começar".into(),
+            created_at: now(),
+            ..Default::default()
+        });
+    }
+    Ok((ids, skipped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn removed_or_paused_sources_cannot_enqueue_late_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(dir.path().join("state"), Tools::from_dir(dir.path())).unwrap();
+        let entry = |n| Entry {
+            url: format!("https://example.com/{n}"),
+            title: format!("Faixa {n}"),
+            ..Default::default()
+        };
+        let mut found = Inspection {
+            id: crate::model::id(),
+            url: "https://example.com/list".into(),
+            title: "Lista".into(),
+            is_playlist: true,
+            entries: vec![entry(1)],
+        };
+        engine.subscribe(&found).unwrap();
+        let id = engine.snapshot().subscriptions[0].id.clone();
+        found.entries.push(entry(2));
+        engine.apply_subscription(&id, &found).unwrap();
+        assert_eq!(engine.snapshot().jobs.len(), 1);
+        engine.subscription_action(&id, "toggle").unwrap();
+        found.entries.push(entry(3));
+        engine.apply_subscription(&id, &found).unwrap();
+        assert_eq!(engine.snapshot().jobs.len(), 1);
+        engine.subscription_action(&id, "remove").unwrap();
+        engine.apply_subscription(&id, &found).unwrap();
+        assert_eq!(engine.snapshot().jobs.len(), 1);
+        engine.shutdown();
+    }
 }

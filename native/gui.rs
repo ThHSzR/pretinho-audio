@@ -112,11 +112,16 @@ impl App {
         let draft = state.settings.clone();
         let (tx, rx) = crossbeam_channel::unbounded();
         let (clip_tx, clipboard) = crossbeam_channel::unbounded();
-        engine.start_watcher(clip_tx);
+        if !cfg!(test) {
+            engine.start_watcher(clip_tx);
+        }
         let quitting = Arc::new(AtomicBool::new(false));
+        #[cfg(not(test))]
         let tray = create_tray(&cc.egui_ctx, engine.clone(), quitting.clone())
             .map_err(|e| engine.notice(format!("Bandeja indisponível: {e}")))
             .ok();
+        #[cfg(test)]
+        let tray = None;
         let mut app = Self {
             engine,
             state,
@@ -1148,13 +1153,15 @@ impl App {
             .resizable(true)
             .default_width(700.)
             .show(ctx, |ui| {
-                ui.label("Link de vídeo, playlist ou canal • vários links, um por linha");
+                let label =
+                    ui.label("Link de vídeo, playlist ou canal • vários links, um por linha");
                 ui.add(
                     egui::TextEdit::multiline(&mut self.url)
                         .desired_rows(3)
                         .desired_width(f32::INFINITY)
                         .hint_text("https://www.youtube.com/…"),
-                );
+                )
+                .labelled_by(label.id);
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
@@ -1261,7 +1268,7 @@ impl App {
         };
         let mut open = true;
         let mut submit = false;
-        egui::Window::new("Editar informações").id(egui::Id::new("edit-tags")).open(&mut open).collapsible(false).default_width(470.).show(ctx,|ui|{for(k,label)in[("title","Título"),("artist","Artista"),("album","Álbum"),("genre","Gênero"),("date","Ano / data"),("track","Número da faixa")]{ui.label(label);ui.add_enabled(!edit.busy,egui::TextEdit::singleline(edit.tags.entry(k.into()).or_default()).desired_width(f32::INFINITY));}
+        egui::Window::new("Editar informações").id(egui::Id::new("edit-tags")).open(&mut open).collapsible(false).default_width(470.).show(ctx,|ui|{for(k,label)in[("title","Título"),("artist","Artista"),("album","Álbum"),("genre","Gênero"),("date","Ano / data"),("track","Número da faixa")]{let caption=ui.label(label);ui.add_enabled(!edit.busy,egui::TextEdit::singleline(edit.tags.entry(k.into()).or_default()).desired_width(f32::INFINITY)).labelled_by(caption.id);}
             if ui.add_enabled(!edit.busy,egui::Button::new("Escolher capa JPG/PNG")).clicked(){edit.cover=rfd::FileDialog::new().add_filter("Capa",&["jpg","jpeg","png"]).pick_file();}if let Some(p)=&edit.cover{small(ui,&p.display().to_string());}
             small(ui,"Capa personalizada: MP3, M4A e FLAC. Arquivos concluídos recebem backup .bak antes da alteração.");if ui.add_enabled(!edit.busy,egui::Button::new(if edit.busy{"Salvando…"}else{"Salvar informações"})).clicked(){submit=true;edit.busy=true;}
         });
@@ -1555,6 +1562,7 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(not(test))]
 fn create_tray(
     ctx: &egui::Context,
     engine: Arc<Engine>,
@@ -1726,5 +1734,124 @@ fn waveform(ui: &mut egui::Ui) {
             2,
             ACCENT,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn onboarding_preferences_and_invalid_link_through_real_widgets() {
+        let root = std::env::var_os("PRETINHO_TEST_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("pretinho-audio-tests"));
+        fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let engine = Engine::new(
+            dir.path().join("state"),
+            pretinho_audio::engine::Tools::from_dir(
+                &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin"),
+            ),
+        )
+        .unwrap();
+        let mut settings = engine.snapshot().settings;
+        settings.output_dir = dir.path().join("music");
+        engine.configure(settings).unwrap();
+        let mut harness = Harness::new_eframe(|cc| App::new(cc, engine.clone(), None));
+        harness.set_size(Vec2::new(1280., 830.));
+        harness.run_steps(3);
+        harness.get_by_label("Usar esta pasta e começar").click();
+        harness.run_steps(3);
+        assert!(engine.snapshot().onboarded);
+        harness.get_by_label("⚙   Preferências").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().view, View::Settings));
+        harness.get_by_label("Claro").scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("Claro").click();
+        harness.run_steps(2);
+        harness.get_by_label("Salvar preferências").click();
+        harness.run_steps(3);
+        assert_eq!(engine.snapshot().settings.theme, "light");
+        assert!(!harness.ctx.style().visuals.dark_mode);
+        harness.get_by_label("Fila de downloads").click();
+        harness.run_steps(3);
+        harness.get_by_label("+  Adicionar link").click();
+        harness.run_steps(3);
+        assert!(harness.state().link_open);
+        harness.state_mut().url = "file:///not-allowed".into();
+        harness.run_steps(2);
+        harness.get_by_label("Analisar links").click();
+        harness.run_steps(2);
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(10));
+            harness.step();
+            if !harness.state().analysis_busy {
+                break;
+            }
+        }
+        assert!(!harness.state().analysis_busy);
+        assert!(harness.state().messages.iter().any(|(_, _, error)| *error));
+        assert!(engine.snapshot().jobs.is_empty());
+        engine.shutdown();
+    }
+
+    #[test]
+    fn queue_start_and_library_through_real_widgets() {
+        let root = std::env::temp_dir().join("pretinho-audio-tests");
+        fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let tools = pretinho_audio::engine::Tools::from_dir(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin"),
+        );
+        let file = dir.path().join("Tom de validação.wav");
+        let args = [
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+        ]
+        .map(str::to_string)
+        .into_iter()
+        .chain([file.display().to_string()])
+        .collect::<Vec<_>>();
+        pretinho_audio::process::run(
+            &tools.ffmpeg,
+            &args,
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(20),
+            |_| {},
+        )
+        .unwrap();
+        let engine = Engine::new(dir.path().join("state"), tools).unwrap();
+        let mut settings = engine.snapshot().settings;
+        settings.output_dir = dir.path().join("music");
+        engine.configure(settings).unwrap();
+        engine.onboard().unwrap();
+        let (ids, _) = engine.add_local(vec![file]).unwrap();
+        let mut harness = Harness::new_eframe(|cc| App::new(cc, engine.clone(), None));
+        harness.set_size(Vec2::new(1280., 830.));
+        harness.run_steps(3);
+        harness.get_by_label("▶  Iniciar fila").click();
+        harness.run_steps(2);
+        let started = Instant::now();
+        while engine.job(&ids[0]).unwrap().status != Status::Completed {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            assert_ne!(engine.job(&ids[0]).unwrap().status, Status::Failed);
+            thread::sleep(Duration::from_millis(30));
+            harness.step();
+        }
+        harness.run_steps(3);
+        harness.get_by_label("Minha biblioteca").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().view, View::Library));
+        assert!(engine.job(&ids[0]).unwrap().output_path.is_file());
+        harness.get_by_label("Tom de validação");
+        engine.shutdown();
     }
 }
