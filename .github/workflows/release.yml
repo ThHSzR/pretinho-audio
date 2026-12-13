@@ -3,7 +3,7 @@ name: Build, test and release
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -34,12 +34,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: "24"
           cache: npm
       - name: Install Linux display dependencies
         if: runner.os == 'Linux'
@@ -50,12 +50,27 @@ jobs:
       - run: npm run test:integration
       - name: UI tests (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:ui
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:ui
       - name: UI tests (Windows/macOS)
         if: runner.os != 'Linux'
         run: npm run test:ui
       - run: npm audit --omit=dev
       - run: npm run build
+      - name: Install Windows package and verify Start menu
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist/*-Setup.exe | Select-Object -First 1
+          $target = Join-Path $env:RUNNER_TEMP 'PretinhoInstalled'
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList '/S', '/currentuser', "/D=$target" -Wait -PassThru -WindowStyle Hidden
+          if ($result.ExitCode -ne 0) { throw "Installer returned $($result.ExitCode)" }
+          $exe = Join-Path $target 'Pretinho Audio.exe'
+          $shortcut = Join-Path $env:APPDATA 'Microsoft/Windows/Start Menu/Programs/Pretinho Audio.lnk'
+          if (!(Test-Path -LiteralPath $exe)) { throw 'Installed executable missing' }
+          if (!(Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing' }
+          $env:PRETINHO_TEST_EXECUTABLE = $exe
+          npm run test:ui
+          if ($LASTEXITCODE -ne 0) { throw 'Installed application failed UI tests' }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.label }}
@@ -75,6 +90,7 @@ jobs:
             .test-data/
             dist/builder-debug.yml
           retention-days: 7
+          include-hidden-files: true
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

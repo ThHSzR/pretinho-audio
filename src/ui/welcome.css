@@ -1,3 +1,86 @@
-.welcome-copy{font-size:12px;line-height:1.9;margin-top:20px}.welcome-folder{display:flex;align-items:center;gap:15px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:20px;margin:24px 0 16px}.welcome-folder>span{color:var(--accent)}.welcome-folder strong{font-size:12px;overflow-wrap:anywhere}#welcome-dialog{width:570px}#welcome-dialog h2{font-size:25px}
-.destination{margin-top:0;margin-bottom:18px;border-color:#b6ec8233;background:#b6ec8206;padding:14px 16px}.destination .text-button{padding:7px 11px;border:1px solid #b6ec8244;border-radius:5px;font-weight:600;margin-left:auto}.destination-tip{margin-left:12px}.empty-state{min-height:270px;padding:10px 0 21px}.empty-state .record-wrap{transform:scale(.83);height:130px;margin-top:-8px;margin-bottom:-5px}.empty-state .button{margin-top:13px}.empty-formats{margin-top:12px}
-@media(max-height:790px){.empty-state{min-height:240px}.empty-state .record-wrap{height:109px;transform:scale(.7);margin-top:-15px;margin-bottom:0}.empty-state h2{font-size:16px}}
+.welcome-copy {
+  font-size: 12px;
+  line-height: 1.9;
+  margin-top: 20px;
+}
+.welcome-folder {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 24px 0 16px;
+}
+.welcome-folder > span {
+  color: var(--accent);
+}
+.welcome-folder strong {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#welcome-dialog {
+  width: 570px;
+}
+#welcome-dialog h2 {
+  font-size: 25px;
+}
+.destination {
+  margin-top: 0;
+  margin-bottom: 18px;
+  border-color: #b6ec8233;
+  background: #b6ec8206;
+  padding: 14px 16px;
+}
+.destination .text-button {
+  padding: 7px 11px;
+  border: 1px solid #b6ec8244;
+  border-radius: 5px;
+  font-weight: 600;
+  margin-left: auto;
+}
+.destination-tip {
+  margin-left: 12px;
+}
+.empty-state {
+  min-height: 270px;
+  padding: 10px 0 21px;
+}
+.empty-state .record-wrap {
+  transform: scale(0.83);
+  height: 130px;
+  margin-top: -8px;
+  margin-bottom: -5px;
+}
+.empty-state .button {
+  margin-top: 13px;
+}
+.empty-formats {
+  margin-top: 12px;
+}
+@media (max-height: 790px) {
+  .empty-state {
+    min-height: 240px;
+  }
+  .empty-state .record-wrap {
+    height: 109px;
+    transform: scale(0.7);
+    margin-top: -15px;
+    margin-bottom: 0;
+  }
+  .empty-state h2 {
+    font-size: 16px;
+  }
+}
+@media (max-height: 730px) {
+  .side-note {
+    display: none;
+  }
+  .sidebar {
+    padding-top: 22px;
+  }
+  .brand {
+    padding-bottom: 25px;
+  }
+}

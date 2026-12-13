@@ -14,8 +14,8 @@ extraResources:
   - from: bin
     to: bin
     filter:
-      - '**/*'
-      - '!.gitkeep'
+      - "**/*"
+      - "!.gitkeep"
 asar: true
 compression: normal
 artifactName: Pretinho-Audio-${version}-${os}-${arch}.${ext}
@@ -35,7 +35,7 @@ nsis:
   include: assets/installer.nsh
   installerLanguages:
     - pt_BR
-  language: '1046'
+  language: "1046"
   displayLanguageSelector: false
   runAfterFinish: true
   deleteAppDataOnUninstall: false

@@ -1,10 +1,14 @@
 !include nsDialogs.nsh
 !include LogicLib.nsh
+!ifndef BUILD_UNINSTALLER
 Var DesktopCheckbox
 Var DesktopChoice
+!endif
 !macro customPageAfterChangeDir
   Page custom PretinhoShortcuts PretinhoShortcutsLeave
 !macroend
+!macro customHeader
+!ifndef BUILD_UNINSTALLER
 Function PretinhoShortcuts
   ${If} ${Silent}
     Abort
@@ -27,6 +31,8 @@ FunctionEnd
 Function PretinhoShortcutsLeave
   ${NSD_GetState} $DesktopCheckbox $DesktopChoice
 FunctionEnd
+!endif
+!macroend
 !macro customInstall
   ${If} $DesktopChoice == ${BST_CHECKED}
     CreateShortCut "$DESKTOP\Pretinho Audio.lnk" "$INSTDIR\Pretinho Audio.exe"
