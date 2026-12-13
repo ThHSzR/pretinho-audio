@@ -1,5 +1,6 @@
 use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Stroke, Vec2};
 use pretinho_audio::{engine::Engine, export, model::*};
+use rodio::Source;
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -255,12 +256,12 @@ impl App {
         self.result_search.clear();
     }
     fn analyze(&mut self) {
+        let mut seen = HashSet::new();
         let urls: Vec<String> = self
             .url
             .split_whitespace()
             .map(str::to_string)
-            .collect::<HashSet<_>>()
-            .into_iter()
+            .filter(|url| seen.insert(url.clone()))
             .collect();
         if urls.is_empty() || urls.len() > 50 {
             self.message("Cole de 1 a 50 links, separados por linha.", true);
@@ -280,10 +281,7 @@ impl App {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let found = e
-                    .tools
-                    .inspect(&url, cancel.clone())
-                    .map_err(|e| e.to_string());
+                let found = e.inspect(&url, cancel.clone()).map_err(|e| e.to_string());
                 let _ = tx.send(Event::Inspected(generation, found));
                 e.version.fetch_add(1, Ordering::Relaxed);
                 e.notice("Análise de link finalizada.");
@@ -295,9 +293,9 @@ impl App {
     fn add_found(&mut self) {
         let mut entries = vec![];
         for found in &self.found {
-            for i in &found.selected {
-                if let Some(e) = found.value.entries.get(*i) {
-                    entries.push(e.clone());
+            for (index, entry) in found.value.entries.iter().enumerate() {
+                if found.selected.contains(&index) {
+                    entries.push(entry.clone());
                 }
             }
         }
@@ -426,13 +424,21 @@ impl App {
             let player = rodio::Player::connect_new(device.mixer());
             let source = rodio::Decoder::try_from(fs::File::open(&j.output_path)?)?;
             player.set_volume(self.volume);
+            let duration = if j.entry.duration > 0. {
+                j.entry.duration
+            } else {
+                source
+                    .total_duration()
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.)
+            };
             player.append(source);
             Ok(Player {
                 _device: device,
                 player,
                 title: j.entry.title.clone(),
                 artist: j.entry.artist.clone(),
-                duration: j.entry.duration,
+                duration,
             })
         })();
         if let Some(p) = self.result(result) {
@@ -508,26 +514,30 @@ impl App {
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(21, 23, 26))
+                    .fill(if ctx.style().visuals.dark_mode {
+                        Color32::from_rgb(21, 23, 26)
+                    } else {
+                        Color32::from_rgb(248, 248, 242)
+                    })
                     .inner_margin(20)
                     .stroke(Stroke::new(1.0_f32, LINE)),
             )
             .show(ctx, |ui| {
                 ui.add_space(14.);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("▥").size(32.).color(ACCENT));
+                    waveform(ui);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("pretinho").size(25.).strong());
-                        ui.label(RichText::new("A U D I O").size(9.).color(MUTED));
+                        ui.label(RichText::new("A U D I O").size(9.).color(muted_color(ui)));
                     });
                 });
                 ui.add_space(38.);
                 small(ui, "SEU ESPAÇO");
                 ui.add_space(12.);
                 for (v, label) in [
-                    (View::Queue, "↓   Fila de downloads"),
-                    (View::Library, "♫   Minha biblioteca"),
-                    (View::Subscriptions, "◉   Acompanhamentos"),
+                    (View::Queue, "Fila de downloads"),
+                    (View::Library, "Minha biblioteca"),
+                    (View::Subscriptions, "Acompanhamentos"),
                 ] {
                     let active = self.view == v;
                     let b = egui::Button::new(RichText::new(label).color(if active {
@@ -546,13 +556,13 @@ impl App {
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    small(ui, "●  Processamento local");
+                    small(ui, "Processamento local");
                     ui.add_space(15.);
                     ui.separator();
                     if ui
                         .add_sized(
                             [165., 36.],
-                            egui::Button::new("ⓘ   Sobre o Pretinho")
+                            egui::Button::new("Sobre o Pretinho")
                                 .selected(self.view == View::About),
                         )
                         .clicked()
@@ -572,20 +582,22 @@ impl App {
                     ui.add_space(26.);
                     if ui.available_height() > 140. {
                         egui::Frame::new()
-                            .fill(PANEL)
+                            .fill(panel_color(ui))
                             .stroke(Stroke::new(1.0_f32, LINE))
                             .corner_radius(8)
                             .inner_margin(15)
                             .show(ui, |ui| {
-                                ui.label(RichText::new("♫").color(ACCENT).size(30.));
-                                ui.label(RichText::new("O som fica com você.").strong());
-                                ui.label(
+                                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                                    ui.label(RichText::new("♫").color(ACCENT).size(30.));
+                                    ui.label(RichText::new("O som fica com você.").strong());
+                                    ui.label(
                                     RichText::new(
                                         "Converta, organize e leve sua música para onde quiser.",
                                     )
                                     .size(11.)
-                                    .color(MUTED),
+                                    .color(muted_color(ui)),
                                 );
+                                });
                             });
                     }
                 });
@@ -597,7 +609,7 @@ impl App {
                 small(ui, "DÊ PLAY NO QUE É SEU");
                 ui.add_space(4.);
                 ui.label(RichText::new(format!("{title}.")).size(30.).strong());
-                ui.label(RichText::new(subtitle).size(12.).color(MUTED));
+                ui.label(RichText::new(subtitle).size(12.).color(muted_color(ui)));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(ui, "+  Adicionar link").clicked() {
@@ -609,7 +621,11 @@ impl App {
     }
     fn destination(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new()
-            .fill(Color32::from_rgb(24, 30, 23))
+            .fill(if ui.visuals().dark_mode {
+                Color32::from_rgb(24, 30, 23)
+            } else {
+                Color32::from_rgb(232, 242, 222)
+            })
             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(62, 79, 47)))
             .corner_radius(7)
             .inner_margin(12)
@@ -625,7 +641,11 @@ impl App {
                         let path = self.state.settings.output_dir.display().to_string();
                         ui.add(egui::Label::new(RichText::new(path).size(12.)).truncate())
                             .on_hover_text(self.state.settings.output_dir.display().to_string());
-                        ui.label(RichText::new("Salvar músicas em").size(11.).color(MUTED));
+                        ui.label(
+                            RichText::new("Salvar músicas em")
+                                .size(11.)
+                                .color(muted_color(ui)),
+                        );
                     });
                 });
             });
@@ -720,7 +740,7 @@ impl App {
             ui.label(
                 RichText::new(format!("{} faixa(s) selecionada(s)", self.selected.len()))
                     .size(11.)
-                    .color(MUTED),
+                    .color(muted_color(ui)),
             );
             if ui
                 .add_enabled(
@@ -738,7 +758,7 @@ impl App {
                             .action("start", &self.selected.iter().cloned().collect::<Vec<_>>()),
                     );
                 }
-                if ui.button("Ⅱ  Pausar").clicked() {
+                if ui.button("Pausar").clicked() {
                     self.result(
                         self.engine
                             .action("pause", &self.selected.iter().cloned().collect::<Vec<_>>()),
@@ -765,7 +785,7 @@ impl App {
                     );
                     ui.label(
                         RichText::new("Adicione links ou arraste arquivos para a janela.")
-                            .color(MUTED),
+                            .color(muted_color(ui)),
                     );
                     if ui.button("+  Adicionar áudio").clicked() {
                         self.open_link(String::new());
@@ -788,9 +808,13 @@ impl App {
                     let j = self.state.jobs[indices[row]].clone();
                     egui::Frame::new()
                         .fill(if self.selected.contains(&j.id) {
-                            Color32::from_rgb(31, 38, 28)
+                            if ui.visuals().dark_mode {
+                                Color32::from_rgb(31, 38, 28)
+                            } else {
+                                Color32::from_rgb(232, 242, 222)
+                            }
                         } else {
-                            PANEL
+                            panel_color(ui)
                         })
                         .corner_radius(4)
                         .inner_margin(8)
@@ -912,7 +936,7 @@ impl App {
                                                             },
                                                         )
                                                         .size(11.)
-                                                        .color(MUTED),
+                                                        .color(muted_color(ui)),
                                                     )
                                                     .truncate(),
                                                 );
@@ -984,7 +1008,7 @@ impl App {
             "Acompanhamentos",
             "Playlists e canais atualizados enquanto o Pretinho estiver aberto.",
         );
-        ui.label(RichText::new("Fontes são verificadas no intervalo configurado. Início automático respeita suas preferências.").color(MUTED));
+        ui.label(RichText::new("Fontes são verificadas no intervalo configurado. Início automático respeita suas preferências.").color(muted_color(ui)));
         ui.add_space(15.);
         egui::ScrollArea::vertical().show(ui, |ui| {
             for sub in self.state.subscriptions.clone() {
@@ -1064,7 +1088,7 @@ impl App {
             ui.label("Nome dos arquivos");egui::ComboBox::from_id_salt("naming").selected_text(&self.draft.naming).show_ui(ui,|ui|{for(k,l)in[("artist-title","Artista - Título"),("title","Título"),("index-title","Número - Título")]{ui.selectable_value(&mut self.draft.naming,k.to_string(),l);}});ui.end_row();
         });small(ui,"A taxa de codificação não aumenta a qualidade da fonte. FLAC e WAV não recuperam detalhes já perdidos.");ui.checkbox(&mut self.draft.cover,"Incorporar capa da fonte, quando disponível");ui.checkbox(&mut self.draft.playlist_folders,"Criar uma pasta por playlist");ui.checkbox(&mut self.draft.numbering,"Numerar faixas de playlists");});ui.add_space(15.);
         card(ui,|ui|{ui.heading("Fila e conexão");ui.horizontal(|ui|{ui.label("Downloads simultâneos");ui.add(egui::DragValue::new(&mut self.draft.concurrency).range(1..=4));ui.label("Tentativas extras");ui.add(egui::DragValue::new(&mut self.draft.retries).range(0..=10));});ui.horizontal(|ui|{ui.label("Limite por download (KiB/s, 0 = sem limite)");ui.add(egui::DragValue::new(&mut self.draft.speed_limit).range(0..=102400));});ui.horizontal(|ui|{ui.label("Verificar fontes a cada (min)");ui.add(egui::DragValue::new(&mut self.draft.subscription_minutes).range(15..=10080));});ui.checkbox(&mut self.draft.auto_start,"Iniciar automaticamente ao adicionar");small(ui,"Após reabrir o aplicativo, retome a fila manualmente. Parciais são preservados.");});ui.add_space(15.);
-        card(ui,|ui|{ui.heading("Aplicativo");ui.checkbox(&mut self.draft.clipboard,"Oferecer adicionar links copiados");ui.checkbox(&mut self.draft.notifications,"Avisar ao concluir uma faixa");ui.add_enabled(self.tray.is_some(),egui::Checkbox::new(&mut self.draft.close_to_tray,"Fechar para a bandeja"));ui.horizontal(|ui|{ui.label("Aparência");ui.selectable_value(&mut self.draft.theme,"dark".to_string(),"Escuro");ui.selectable_value(&mut self.draft.theme,"light".to_string(),"Claro");});});});
+        card(ui,|ui|{ui.heading("Aplicativo");ui.checkbox(&mut self.draft.clipboard,"Oferecer adicionar links copiados");ui.checkbox(&mut self.draft.notifications,"Exibir aviso no aplicativo ao concluir uma faixa");ui.add_enabled(self.tray.is_some(),egui::Checkbox::new(&mut self.draft.close_to_tray,"Fechar para a bandeja"));ui.horizontal(|ui|{ui.label("Aparência");ui.selectable_value(&mut self.draft.theme,"dark".to_string(),"Escuro");ui.selectable_value(&mut self.draft.theme,"light".to_string(),"Claro");});});});
     }
     fn about(&mut self, ui: &mut egui::Ui) {
         self.header(
@@ -1329,7 +1353,11 @@ impl App {
         egui::TopBottomPanel::bottom("player")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(32, 37, 32))
+                    .fill(if ctx.style().visuals.dark_mode {
+                        Color32::from_rgb(32, 37, 32)
+                    } else {
+                        Color32::from_rgb(232, 242, 222)
+                    })
                     .inner_margin(15),
             )
             .show(ctx, |ui| {
@@ -1445,7 +1473,7 @@ impl eframe::App for App {
         self.sidebar(ctx);
         self.player(ctx);
         egui::TopBottomPanel::bottom("status")
-            .frame(egui::Frame::new().fill(BG).inner_margin(9))
+            .frame(egui::Frame::new().fill(background(ctx)).inner_margin(9))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     small(ui, "SEUS ARQUIVOS. SEU RITMO.");
@@ -1461,7 +1489,7 @@ impl eframe::App for App {
                 });
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(26))
+            .frame(egui::Frame::new().fill(background(ctx)).inner_margin(26))
             .show(ctx, |ui| match self.view {
                 View::Queue => self.queue(ui),
                 View::Library => self.library(ui),
@@ -1481,7 +1509,7 @@ impl eframe::App for App {
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     egui::Frame::new()
-                        .fill(PANEL)
+                        .fill(panel_color(ui))
                         .stroke(Stroke::new(1.0_f32, if *error { ERROR } else { ACCENT }))
                         .corner_radius(7)
                         .inner_margin(14)
@@ -1593,7 +1621,7 @@ fn create_tray(
         .build()?)
 }
 fn small(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.).color(MUTED));
+    ui.label(RichText::new(text).size(11.).color(muted_color(ui)));
 }
 fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(
@@ -1607,7 +1635,7 @@ fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 fn card(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(PANEL)
+        .fill(panel_color(ui))
         .stroke(Stroke::new(1.0_f32, LINE))
         .corner_radius(8)
         .inner_margin(19)
@@ -1666,4 +1694,37 @@ fn vinyl(ui: &mut egui::Ui) {
         FontId::proportional(23.),
         Color32::BLACK,
     );
+}
+
+fn background(ctx: &egui::Context) -> Color32 {
+    if ctx.style().visuals.dark_mode {
+        BG
+    } else {
+        Color32::from_rgb(244, 244, 239)
+    }
+}
+fn panel_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        PANEL
+    } else {
+        Color32::from_rgb(253, 253, 249)
+    }
+}
+fn muted_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        MUTED
+    } else {
+        Color32::from_rgb(95, 105, 91)
+    }
+}
+fn waveform(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(29., 39.), egui::Sense::hover());
+    for (i, h) in [17., 28., 36., 24., 12.].iter().enumerate() {
+        let center = egui::pos2(rect.min.x + 3. + i as f32 * 5.5, rect.center().y);
+        ui.painter().rect_filled(
+            egui::Rect::from_center_size(center, Vec2::new(3., *h)),
+            2,
+            ACCENT,
+        );
+    }
 }

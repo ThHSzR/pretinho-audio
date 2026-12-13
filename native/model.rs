@@ -17,7 +17,8 @@ pub fn id() -> String {
 pub fn default_output() -> PathBuf {
     dirs::audio_dir()
         .or_else(dirs::download_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")))
         .join("Pretinho Audio")
 }
 

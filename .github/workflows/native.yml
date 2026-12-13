@@ -37,6 +37,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -61,14 +63,16 @@ jobs:
           export PRETINHO_OUTPUT_DIR="$RUNNER_TEMP/Music"
           target/release/pretinho-audio --test-ui "$RUNNER_TEMP/native-ui.png"
           test -s "$RUNNER_TEMP/native-ui.png"
-      - name: Native UI smoke (Windows)
+      - name: Native executable diagnostics (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:PRETINHO_DATA_DIR = Join-Path $env:RUNNER_TEMP 'pretinho-ui'
           $env:PRETINHO_OUTPUT_DIR = Join-Path $env:RUNNER_TEMP 'Music'
-          target/release/pretinho-audio.exe --diagnostics
-          if ($LASTEXITCODE -ne 0) { throw 'Native executable failed' }
+          $exe = Join-Path $PWD 'target/release/pretinho-audio.exe'
+          $result = Start-Process -FilePath $exe -ArgumentList '--diagnostics' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP/native-diagnostics.txt"
+          Get-Content "$env:RUNNER_TEMP/native-diagnostics.txt"
+          if ($result.ExitCode -ne 0) { throw "Native executable failed: $($result.ExitCode)" }
       - name: NSIS build dependency
         if: runner.os == 'Windows'
         shell: pwsh
@@ -85,8 +89,9 @@ jobs:
           if ($process.ExitCode -ne 0) { throw 'Installer failed' }
           $shortcut = Join-Path $env:APPDATA 'Microsoft/Windows/Start Menu/Programs/Pretinho Audio.lnk'
           if (!(Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing' }
-          & "$target/Pretinho Audio.exe" --diagnostics
-          if ($LASTEXITCODE -ne 0) { throw 'Installed binary failed' }
+          $result = Start-Process -FilePath "$target/Pretinho Audio.exe" -ArgumentList '--diagnostics' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP/installed-diagnostics.txt"
+          Get-Content "$env:RUNNER_TEMP/installed-diagnostics.txt"
+          if ($result.ExitCode -ne 0) { throw 'Installed binary failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.label }}

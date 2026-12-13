@@ -13,6 +13,11 @@ pub struct Store {
 impl Store {
     pub fn load(dir: PathBuf) -> Result<(Self, State)> {
         fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
         let file = dir.join("state.json");
         let mut warning = String::new();
         let mut state = if file.exists() {
@@ -59,11 +64,14 @@ impl Store {
     pub fn save(&self, state: &State) -> Result<()> {
         let file = self.dir.join("state.json");
         let temp = self.dir.join("state.json.tmp");
-        let mut out = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&temp)?;
+        let mut options = OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut out = options.open(&temp)?;
         out.write_all(&serde_json::to_vec_pretty(state)?)?;
         out.sync_all()?;
         drop(out);

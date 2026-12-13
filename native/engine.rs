@@ -141,6 +141,8 @@ pub struct Engine {
     pub store: Store,
     pub tools: Tools,
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    operations: Mutex<Vec<Arc<AtomicBool>>>,
+    operation_count: AtomicU64,
     pub version: AtomicU64,
     pub closing: AtomicBool,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -159,6 +161,8 @@ impl Engine {
             store,
             tools,
             active: Mutex::new(HashMap::new()),
+            operations: Mutex::new(Vec::new()),
+            operation_count: AtomicU64::new(0),
             version: AtomicU64::new(1),
             closing: AtomicBool::new(false),
             wake: Mutex::new(None),
@@ -184,6 +188,17 @@ impl Engine {
     }
     pub fn active_count(&self) -> usize {
         self.active.lock().unwrap().len()
+    }
+    pub fn inspect(&self, url: &str, cancel: Arc<AtomicBool>) -> Result<Inspection> {
+        let _operation = self.operation(cancel.clone());
+        self.tools.inspect(url, cancel)
+    }
+    fn operation(&self, cancel: Arc<AtomicBool>) -> Operation<'_> {
+        let mut operations = self.operations.lock().unwrap();
+        operations.retain(|flag| Arc::strong_count(flag) > 1);
+        operations.push(cancel);
+        self.operation_count.fetch_add(1, Ordering::Relaxed);
+        Operation(self)
     }
     pub fn configure(self: &Arc<Self>, settings: Settings) -> Result<()> {
         settings.validate()?;
@@ -409,6 +424,14 @@ impl Engine {
                     }
                 }
                 engine.active.lock().unwrap().remove(&job.id);
+                let notify_completed = engine.state.lock().unwrap().settings.notifications;
+                if notify_completed {
+                    if let Ok(completed) = engine.job(&job.id) {
+                        if completed.status == Status::Completed {
+                            engine.notice(format!("Áudio pronto: {}", completed.entry.title));
+                        }
+                    }
+                }
                 engine.notify();
                 engine.pump();
             });
@@ -453,6 +476,8 @@ impl Engine {
         tags: BTreeMap<String, String>,
         cover: Option<PathBuf>,
     ) -> Result<()> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _operation = self.operation(cancel.clone());
         let job = self.job(id)?;
         if self.active.lock().unwrap().contains_key(id) {
             bail!("Pause a faixa antes de editar.");
@@ -485,7 +510,7 @@ impl Engine {
                 &job.output_path,
                 &tags,
                 saved_cover.as_deref(),
-                Arc::new(AtomicBool::new(false)),
+                cancel,
             )?;
             let backup = PathBuf::from(format!(
                 "{}.before-tags-{}.bak",
@@ -615,7 +640,7 @@ impl Engine {
                         continue;
                     }
                     let cancel = Arc::new(AtomicBool::new(false));
-                    let result = e.tools.inspect(&sub.url, cancel);
+                    let result = e.inspect(&sub.url, cancel);
                     if e.closing.load(Ordering::Relaxed) {
                         break;
                     }
@@ -675,10 +700,27 @@ impl Engine {
         });
     }
     pub fn shutdown(self: &Arc<Self>) {
-        self.closing.store(true, Ordering::Relaxed);
+        if self.closing.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        for cancel in self.operations.lock().unwrap().iter() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         if let Err(e) = self.action("pause", &[]) {
             self.notice(e.to_string());
         }
+        let started = std::time::Instant::now();
+        while (self.active_count() > 0 || self.operation_count.load(Ordering::Relaxed) > 0)
+            && started.elapsed() < Duration::from_secs(5)
+        {
+            thread::sleep(Duration::from_millis(35));
+        }
+    }
+}
+struct Operation<'a>(&'a Engine);
+impl Drop for Operation<'_> {
+    fn drop(&mut self) {
+        self.0.operation_count.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

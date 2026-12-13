@@ -239,3 +239,163 @@ fn real_ffmpeg_all_formats_and_tags() {
     assert!(text.contains("attached_pic"));
     e.shutdown();
 }
+
+#[test]
+fn real_http_download_pause_resume_and_persistence() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::Ordering;
+    let d = temp();
+    let e = engine(d.path());
+    let wav = d.path().join("network.wav");
+    pretinho_audio::process::run(
+        &e.tools.ffmpeg,
+        &[
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:duration=20",
+        ]
+        .map(str::to_string)
+        .into_iter()
+        .chain([wav.display().to_string()])
+        .collect::<Vec<_>>(),
+        Arc::new(AtomicBool::new(false)),
+        Duration::from_secs(20),
+        |_| {},
+    )
+    .unwrap();
+    let data = Arc::new(fs::read(&wav).unwrap());
+    let stopped = Arc::new(AtomicBool::new(false));
+    let resumed = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = stopped.clone();
+    let server_data = data.clone();
+    let range_seen = resumed.clone();
+    let server = thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let data = server_data.clone();
+                    let range_seen = range_seen.clone();
+                    thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut line = String::new();
+                        let mut start = 0usize;
+                        let mut head = false;
+                        for index in 0..100 {
+                            line.clear();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if index == 0 {
+                                head = line.starts_with("HEAD ");
+                            }
+                            if line == "\r\n" {
+                                break;
+                            }
+                            if let Some(range) = line.to_lowercase().strip_prefix("range: bytes=") {
+                                start = range
+                                    .split('-')
+                                    .next()
+                                    .unwrap_or("0")
+                                    .trim()
+                                    .parse()
+                                    .unwrap_or(0);
+                            }
+                        }
+                        if start >= data.len() {
+                            return;
+                        }
+                        if start > 0 {
+                            range_seen.store(true, Ordering::Relaxed);
+                        }
+                        let content_range = if start > 0 {
+                            format!(
+                                "Content-Range: bytes {start}-{}/{}\r\n",
+                                data.len() - 1,
+                                data.len()
+                            )
+                        } else {
+                            String::new()
+                        };
+                        let header = format!(
+                            "HTTP/1.1 {}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n{content_range}Connection: close\r\n\r\n",
+                            if start > 0 {
+                                "206 Partial Content"
+                            } else {
+                                "200 OK"
+                            },
+                            data.len() - start
+                        );
+                        if stream.write_all(header.as_bytes()).is_err() || head {
+                            return;
+                        }
+                        for chunk in data[start..].chunks(8192) {
+                            if stream.write_all(chunk).is_err() {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(70));
+                        }
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10))
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let mut settings = e.snapshot().settings;
+    settings.output_dir = d.path().join("music");
+    settings.cover = false;
+    settings.auto_start = false;
+    e.configure(settings).unwrap();
+    let found = e
+        .inspect(
+            &format!("http://{address}/network.wav"),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+    assert_eq!(found.entries.len(), 1);
+    let (ids, _) = e.add(found.entries).unwrap();
+    e.action("start", &ids).unwrap();
+    let started = Instant::now();
+    loop {
+        let j = e.job(&ids[0]).unwrap();
+        assert_ne!(j.status, Status::Failed, "{}", j.message);
+        if j.downloaded > 524288 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(40));
+    }
+    e.action("pause", &ids).unwrap();
+    while e.active_count() > 0 {
+        thread::sleep(Duration::from_millis(30));
+    }
+    let cache = e.store.dir.join("jobs").join(&ids[0]);
+    let partial = fs::read_dir(&cache)
+        .unwrap()
+        .map(|p| p.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "part"))
+        .unwrap();
+    let partial_bytes = fs::metadata(&partial).unwrap().len();
+    assert!(partial_bytes > 0 && partial_bytes < data.len() as u64);
+    let (_, saved) = Store::load(e.store.dir.clone()).unwrap();
+    assert_eq!(saved.jobs[0].status, Status::Paused);
+    e.action("start", &ids).unwrap();
+    let job = ready(&e, &ids[0]);
+    assert!(resumed.load(Ordering::Relaxed));
+    assert!(job.output_path.is_file());
+    assert!(fs::metadata(job.output_path).unwrap().len() > 100);
+    e.shutdown();
+    stopped.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+}

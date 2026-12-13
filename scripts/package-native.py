@@ -43,6 +43,16 @@ def bundle(destination, executable_name):
         shutil.copy2(ROOT / "bin" / name, tools / name)
     for name in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
         shutil.copy2(ROOT / name, destination / name)
+    metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version=1"], cwd=ROOT))
+    with zipfile.ZipFile(destination / "licenses.zip", "w", zipfile.ZIP_DEFLATED) as licenses:
+        inventory = []
+        for package in metadata["packages"]:
+            inventory.append({k: package.get(k) for k in ("name", "version", "license", "repository")})
+            source = Path(package["manifest_path"]).parent
+            for file in source.rglob("*"):
+                if file.is_file() and file.name.lower().startswith(("license", "copying", "notice", "ofl")):
+                    licenses.write(file, Path(package["name"] + "-" + package["version"]) / file.relative_to(source))
+        licenses.writestr("inventory.json", json.dumps(inventory, indent=2))
 
 def zip_folder(source, target):
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:

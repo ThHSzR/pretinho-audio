@@ -107,6 +107,8 @@ pub fn run(
             {
                 let _ = command(Path::new("taskkill"))
                     .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .status();
             }
             #[cfg(unix)]

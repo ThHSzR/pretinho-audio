@@ -43,8 +43,13 @@ fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let tools = Tools::discover();
     if args.iter().any(|a| a == "--diagnostics") {
+        let mut failed = false;
         for (name, result) in tools.diagnostics() {
+            failed |= result.is_err();
             println!("{name}: {}", result.unwrap_or_else(|e| format!("ERRO {e}")));
+        }
+        if failed {
+            anyhow::bail!("Há ferramentas auxiliares indisponíveis.");
         }
         return Ok(());
     }
@@ -93,7 +98,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if let Some(index) = args.iter().position(|a| a == "--test-inspect") {
-        let found = engine.tools.inspect(
+        let found = engine.inspect(
             args.get(index + 1).context("Informe o link.")?,
             Arc::new(AtomicBool::new(false)),
         )?;

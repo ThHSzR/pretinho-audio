@@ -1,11 +1,11 @@
 # Segurança
 
-O renderer carrega apenas recursos locais, sem Node.js e com sandbox, isolamento de contexto e CSP. A ponte IPC expõe uma lista restrita de operações; a origem é verificada no processo principal. Downloads e conversões usam subprocessos com argumentos separados, sem shell. Configurações e plugins externos do yt-dlp são ignorados; não há execução automática de plugins nem carregamento remoto de componentes EJS.
+O aplicativo e a interface são nativos em Rust. Não há renderer web, JavaScript de interface, servidor HTTP ou ponte IPC de navegador. URLs aceitam apenas HTTP/HTTPS sem credenciais. Processos recebem argumentos separados por `std::process::Command`, sem shell.
 
-O aplicativo não lê cookies, credenciais ou sessões de navegador. Logs de URLs removem parâmetros de consulta antes da persistência. Os endereços adicionados e caminhos dos arquivos fazem parte do estado local e devem ser tratados como dados privados. Exportar a fila em CSV compartilha esses endereços explicitamente.
+O yt-dlp ignora configurações e plugins externos durante operações de mídia, e não busca componentes EJS remotamente. QuickJS-NG é usado apenas pelo downloader; o aplicativo não importa sessões/cookies de navegadores nem lê senhas ou tokens.
 
-O empacotamento não inclui dependências npm de produção. Dependências de compilação/teste são auditadas separadamente e ficam apenas no ambiente de desenvolvimento. Os executáveis auxiliares são de terceiros; os hashes e avisos são incluídos no pacote.
+Fila e parciais são locais. Parâmetros de consulta são removidos dos logs antes da persistência; URLs originais permanecem no estado local e nas exportações solicitadas pelo usuário. Não publique o estado ou logs com dados privados. Em Unix, o diretório de dados é protegido para o usuário.
 
-Na preparação da versão 1.0.0, `npm audit --omit=dev` retornou zero ocorrências. A cadeia de empacotamento electron-builder possui 11 avisos moderados de dependências de desenvolvimento; eles não são módulos embarcados no aplicativo. O override de `tar` para 8.0.2 remove os avisos altos conhecidos desse componente sem rebaixar o empacotador. Não processe arquivos de construção vindos de fontes não confiáveis.
+Arquivos concluídos não são sobrescritos em colisões. Edições de tags preparam um novo arquivo e preservam backup antes da troca. O fechamento cancela trabalhos e aguarda a interrupção dos subprocessos dentro de um limite de tempo. A desinstalação preserva músicas e dados do usuário.
 
-Relatos de falha devem omitir tokens, URLs privadas, nomes pessoais e caminhos desnecessários. Preserve uma cópia do estado antes de reproduzir problemas que envolvam arquivos.
+Os auxiliares são de terceiros e possuem licenças próprias. `bin/versions.json` registra a origem e os hashes do pacote. Mudanças em sites de origem podem exigir atualizar o extrator. Não há atualização silenciosa.
