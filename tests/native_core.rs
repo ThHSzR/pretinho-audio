@@ -63,8 +63,10 @@ fn filenames_are_portable() {
 }
 #[test]
 fn settings_limits() {
-    let mut s = Settings::default();
-    s.concurrency = 9;
+    let mut s = Settings {
+        concurrency: 9,
+        ..Settings::default()
+    };
     assert!(s.validate().is_err());
     s.concurrency = 1;
     s.format = "exe".into();
@@ -242,9 +244,9 @@ fn real_ffmpeg_all_formats_and_tags() {
 
 #[test]
 fn real_http_download_pause_resume_and_persistence() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use std::io::Read;
     use std::sync::atomic::Ordering;
+    use tiny_http::{Header, Response, Server, StatusCode};
     let d = temp();
     let e = engine(d.path());
     let wav = d.path().join("network.wav");
@@ -271,85 +273,74 @@ fn real_http_download_pause_resume_and_persistence() {
     let data = Arc::new(fs::read(&wav).unwrap());
     let stopped = Arc::new(AtomicBool::new(false));
     let resumed = Arc::new(AtomicBool::new(false));
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let address = listener.local_addr().unwrap();
+    struct SlowAudio {
+        bytes: Arc<Vec<u8>>,
+        offset: usize,
+    }
+    impl Read for SlowAudio {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let count = out.len().min(8192).min(self.bytes.len() - self.offset);
+            if count > 0 {
+                thread::sleep(Duration::from_millis(70));
+                out[..count].copy_from_slice(&self.bytes[self.offset..self.offset + count]);
+                self.offset += count;
+            }
+            Ok(count)
+        }
+    }
+    let listener = Server::http("127.0.0.1:0").unwrap();
+    let address = listener.server_addr();
     let stop = stopped.clone();
     let server_data = data.clone();
     let range_seen = resumed.clone();
     let server = thread::spawn(move || {
         while !stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let data = server_data.clone();
-                    let range_seen = range_seen.clone();
-                    thread::spawn(move || {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                        let mut reader = BufReader::new(stream.try_clone().unwrap());
-                        let mut line = String::new();
-                        let mut start = 0usize;
-                        let mut head = false;
-                        for index in 0..100 {
-                            line.clear();
-                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                                return;
-                            }
-                            if index == 0 {
-                                head = line.starts_with("HEAD ");
-                            }
-                            if line == "\r\n" {
-                                break;
-                            }
-                            if let Some(range) = line.to_lowercase().strip_prefix("range: bytes=") {
-                                start = range
-                                    .split('-')
-                                    .next()
-                                    .unwrap_or("0")
-                                    .trim()
-                                    .parse()
-                                    .unwrap_or(0);
-                            }
-                        }
-                        if start >= data.len() {
-                            return;
-                        }
-                        if start > 0 {
-                            range_seen.store(true, Ordering::Relaxed);
-                        }
-                        let content_range = if start > 0 {
-                            format!(
-                                "Content-Range: bytes {start}-{}/{}\r\n",
-                                data.len() - 1,
-                                data.len()
-                            )
-                        } else {
-                            String::new()
-                        };
-                        let header = format!(
-                            "HTTP/1.1 {}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n{content_range}Connection: close\r\n\r\n",
-                            if start > 0 {
-                                "206 Partial Content"
-                            } else {
-                                "200 OK"
-                            },
-                            data.len() - start
-                        );
-                        if stream.write_all(header.as_bytes()).is_err() || head {
-                            return;
-                        }
-                        for chunk in data[start..].chunks(8192) {
-                            if stream.write_all(chunk).is_err() {
-                                break;
-                            }
-                            thread::sleep(Duration::from_millis(70));
-                        }
-                    });
+            let Some(request) = listener.recv_timeout(Duration::from_millis(100)).unwrap() else {
+                continue;
+            };
+            let bytes = server_data.clone();
+            let range_seen = range_seen.clone();
+            thread::spawn(move || {
+                let start = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Range"))
+                    .and_then(|h| h.value.as_str().strip_prefix("bytes="))
+                    .and_then(|r| r.split('-').next())
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if start >= bytes.len() {
+                    let _ = request.respond(Response::empty(StatusCode(416)));
+                    return;
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10))
+                let mut headers = vec![
+                    Header::from_bytes("Content-Type", "audio/wav").unwrap(),
+                    Header::from_bytes("Accept-Ranges", "bytes").unwrap(),
+                ];
+                if start > 0 {
+                    range_seen.store(true, Ordering::Relaxed);
+                    headers.push(
+                        Header::from_bytes(
+                            "Content-Range",
+                            format!("bytes {start}-{}/{}", bytes.len() - 1, bytes.len()),
+                        )
+                        .unwrap(),
+                    );
                 }
-                Err(_) => break,
-            }
+                let remaining = bytes.len() - start;
+                let response = Response::new(
+                    StatusCode(if start > 0 { 206 } else { 200 }),
+                    headers,
+                    SlowAudio {
+                        bytes,
+                        offset: start,
+                    },
+                    Some(remaining),
+                    None,
+                );
+                // A paused client closes its socket; that expected write error belongs to the fixture.
+                let _ = request.respond(response);
+            });
         }
     });
     let mut settings = e.snapshot().settings;

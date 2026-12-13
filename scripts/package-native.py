@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -106,7 +107,16 @@ def macos():
         (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
     name = f"Pretinho-Audio-{VERSION}-macOS-{ARCH}"
     run("ditto", "-c", "-k", "--keepParent", app, DIST / (name + ".zip"))
-    run("hdiutil", "create", "-volname", "Pretinho Audio", "-srcfolder", stage, "-format", "UDZO", "-ov", DIST / (name + ".dmg"))
+    command = ["hdiutil", "create", "-volname", "Pretinho Audio", "-srcfolder", str(stage), "-fs", "HFS+", "-format", "UDZO", "-ov", str(DIST / (name + ".dmg"))]
+    for attempt in range(3):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        print(result.stdout, result.stderr, flush=True)
+        if result.returncode == 0:
+            break
+        # DiskImagesHelper can briefly hold a new image on hosted macOS runners.
+        if "Resource busy" not in result.stderr or attempt == 2:
+            result.check_returncode()
+        time.sleep(3 * (attempt + 1))
 
 def linux():
     name = f"Pretinho-Audio-{VERSION}-Linux-{ARCH}"

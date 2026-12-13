@@ -305,11 +305,12 @@ pub fn normalize(value: &serde_json::Value, playlist: &str, index: usize) -> Opt
         .map(|k| get(k))
         .find(|s| !s.is_empty())
         .unwrap_or_default();
-    if get("track").is_empty() && get("artist").is_empty() {
-        if let Some((a, t)) = title.split_once(" - ") {
-            artist = a.to_string();
-            title = t.to_string();
-        }
+    if get("track").is_empty()
+        && get("artist").is_empty()
+        && let Some((a, t)) = title.split_once(" - ")
+    {
+        artist = a.to_string();
+        title = t.to_string();
     }
     if title.is_empty() {
         title = media_id.clone();

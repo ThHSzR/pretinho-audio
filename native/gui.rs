@@ -310,10 +310,10 @@ impl App {
         }
         if let Some((ids, skipped)) = self.result(self.engine.add(entries)) {
             for f in &self.found {
-                if f.subscribe {
-                    if let Err(e) = self.engine.subscribe(&f.value) {
-                        self.engine.notice(e.to_string());
-                    }
+                if f.subscribe
+                    && let Err(e) = self.engine.subscribe(&f.value)
+                {
+                    self.engine.notice(e.to_string());
                 }
             }
             self.link_open = false;
@@ -337,16 +337,15 @@ impl App {
                 ],
             )
             .pick_files()
+            && let Some((ids, skipped)) = self.result(self.engine.add_local(files))
         {
-            if let Some((ids, skipped)) = self.result(self.engine.add_local(files)) {
-                self.message(
-                    format!(
-                        "{} arquivo(s) adicionado(s); {skipped} duplicado(s).",
-                        ids.len()
-                    ),
-                    false,
-                );
-            }
+            self.message(
+                format!(
+                    "{} arquivo(s) adicionado(s); {skipped} duplicado(s).",
+                    ids.len()
+                ),
+                false,
+            );
         }
     }
     fn choose_output(&mut self) {
@@ -404,8 +403,7 @@ impl App {
             .set_file_name(format!("Pretinho Audio.{ext}"))
             .add_filter("Playlist / lista", &[ext])
             .save_file()
-        {
-            if self
+            && self
                 .result(
                     fs::write(
                         file,
@@ -418,9 +416,8 @@ impl App {
                     .map_err(Into::into),
                 )
                 .is_some()
-            {
-                self.message("Arquivo exportado.", false);
-            }
+        {
+            self.message("Arquivo exportado.", false);
         }
     }
     fn play(&mut self, j: &Job) {
@@ -509,7 +506,7 @@ impl App {
             }
             "remove" => self.remove = Some(vec![job.id.clone()]),
             _ => {
-                self.result(self.engine.action(action, &[job.id.clone()]));
+                self.result(self.engine.action(action, std::slice::from_ref(&job.id)));
             }
         }
     }
@@ -548,7 +545,7 @@ impl App {
                     let b = egui::Button::new(RichText::new(label).color(if active {
                         ACCENT
                     } else {
-                        MUTED
+                        muted_color(ui)
                     }))
                     .fill(if active {
                         Color32::from_rgb(32, 42, 28)
@@ -593,7 +590,7 @@ impl App {
                             .inner_margin(15)
                             .show(ui, |ui| {
                                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                                    ui.label(RichText::new("♫").color(ACCENT).size(30.));
+                                    ui.label(RichText::new("♫").color(accent_text(ui)).size(30.));
                                     ui.label(RichText::new("O som fica com você.").strong());
                                     ui.label(
                                     RichText::new(
@@ -638,7 +635,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .button(RichText::new("Escolher pasta").color(ACCENT))
+                            .button(RichText::new("Escolher pasta").color(accent_text(ui)))
                             .clicked()
                         {
                             self.choose_output();
@@ -878,11 +875,11 @@ impl App {
                                             ui.label(
                                                 RichText::new(j.status.label()).size(11.).color(
                                                     if j.status == Status::Completed {
-                                                        ACCENT
+                                                        accent_text(ui)
                                                     } else if j.status == Status::Failed {
-                                                        ERROR
+                                                        error_text(ui)
                                                     } else {
-                                                        MUTED
+                                                        muted_color(ui)
                                                     },
                                                 ),
                                             );
@@ -1075,13 +1072,12 @@ impl App {
                 small(ui, "As opções de saída são aplicadas às novas faixas.");
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary(ui, "Salvar preferências").clicked() {
-                    if self
+                if primary(ui, "Salvar preferências").clicked()
+                    && self
                         .result(self.engine.configure(self.draft.clone()))
                         .is_some()
-                    {
-                        self.message("Preferências salvas.", false);
-                    }
+                {
+                    self.message("Preferências salvas.", false);
                 }
             });
         });
@@ -1089,7 +1085,7 @@ impl App {
         egui::ScrollArea::vertical().show(ui,|ui|{card(ui,|ui|{ui.heading("Áudio e arquivos");egui::Grid::new("audio-settings").num_columns(2).spacing([25.,14.]).show(ui,|ui|{
             ui.label("Formato");egui::ComboBox::from_id_salt("format").selected_text(self.draft.format.to_uppercase()).show_ui(ui,|ui|{for f in FORMATS{ui.selectable_value(&mut self.draft.format,f.to_string(),f.to_uppercase());}});ui.end_row();
             ui.label("Taxa de bits");egui::ComboBox::from_id_salt("bitrate").selected_text(format!("{} kbps",self.draft.bitrate)).show_ui(ui,|ui|{for b in [64,128,192,256,320]{ui.selectable_value(&mut self.draft.bitrate,b,format!("{b} kbps"));}});ui.end_row();
-            ui.label("Pasta das músicas");ui.horizontal(|ui|{ui.label(self.draft.output_dir.display().to_string());if ui.button("Escolher").clicked(){if let Some(p)=rfd::FileDialog::new().set_directory(&self.draft.output_dir).pick_folder(){self.draft.output_dir=p;}}});ui.end_row();
+            ui.label("Pasta das músicas");ui.horizontal(|ui|{ui.label(self.draft.output_dir.display().to_string());if ui.button("Escolher").clicked()&& let Some(p)=rfd::FileDialog::new().set_directory(&self.draft.output_dir).pick_folder(){self.draft.output_dir=p;}});ui.end_row();
             ui.label("Nome dos arquivos");egui::ComboBox::from_id_salt("naming").selected_text(&self.draft.naming).show_ui(ui,|ui|{for(k,l)in[("artist-title","Artista - Título"),("title","Título"),("index-title","Número - Título")]{ui.selectable_value(&mut self.draft.naming,k.to_string(),l);}});ui.end_row();
         });small(ui,"A taxa de codificação não aumenta a qualidade da fonte. FLAC e WAV não recuperam detalhes já perdidos.");ui.checkbox(&mut self.draft.cover,"Incorporar capa da fonte, quando disponível");ui.checkbox(&mut self.draft.playlist_folders,"Criar uma pasta por playlist");ui.checkbox(&mut self.draft.numbering,"Numerar faixas de playlists");});ui.add_space(15.);
         card(ui,|ui|{ui.heading("Fila e conexão");ui.horizontal(|ui|{ui.label("Downloads simultâneos");ui.add(egui::DragValue::new(&mut self.draft.concurrency).range(1..=4));ui.label("Tentativas extras");ui.add(egui::DragValue::new(&mut self.draft.retries).range(0..=10));});ui.horizontal(|ui|{ui.label("Limite por download (KiB/s, 0 = sem limite)");ui.add(egui::DragValue::new(&mut self.draft.speed_limit).range(0..=102400));});ui.horizontal(|ui|{ui.label("Verificar fontes a cada (min)");ui.add(egui::DragValue::new(&mut self.draft.subscription_minutes).range(15..=10080));});ui.checkbox(&mut self.draft.auto_start,"Iniciar automaticamente ao adicionar");small(ui,"Após reabrir o aplicativo, retome a fila manualmente. Parciais são preservados.");});ui.add_space(15.);
@@ -1127,10 +1123,10 @@ impl App {
             for (name, result) in &self.diagnostics {
                 match result {
                     Ok(version) => {
-                        ui.colored_label(ACCENT, format!("✓ {name}  {version}"));
+                        ui.colored_label(accent_text(ui), format!("✓ {name}  {version}"));
                     }
                     Err(err) => {
-                        ui.colored_label(ERROR, format!("! {name}: {err}"));
+                        ui.colored_label(error_text(ui), format!("! {name}: {err}"));
                     }
                 }
             }
@@ -1268,10 +1264,26 @@ impl App {
         };
         let mut open = true;
         let mut submit = false;
-        egui::Window::new("Editar informações").id(egui::Id::new("edit-tags")).open(&mut open).collapsible(false).default_width(470.).show(ctx,|ui|{for(k,label)in[("title","Título"),("artist","Artista"),("album","Álbum"),("genre","Gênero"),("date","Ano / data"),("track","Número da faixa")]{let caption=ui.label(label);ui.add_enabled(!edit.busy,egui::TextEdit::singleline(edit.tags.entry(k.into()).or_default()).desired_width(f32::INFINITY)).labelled_by(caption.id);}
-            if ui.add_enabled(!edit.busy,egui::Button::new("Escolher capa JPG/PNG")).clicked(){edit.cover=rfd::FileDialog::new().add_filter("Capa",&["jpg","jpeg","png"]).pick_file();}if let Some(p)=&edit.cover{small(ui,&p.display().to_string());}
-            small(ui,"Capa personalizada: MP3, M4A e FLAC. Arquivos concluídos recebem backup .bak antes da alteração.");if ui.add_enabled(!edit.busy,egui::Button::new(if edit.busy{"Salvando…"}else{"Salvar informações"})).clicked(){submit=true;edit.busy=true;}
-        });
+        egui::Window::new("Editar informações")
+            .id(egui::Id::new("edit-tags"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(470.)
+            .show(ctx, |ui| {
+                for (key, label) in [("title", "Título"), ("artist", "Artista"), ("album", "Álbum"), ("genre", "Gênero"), ("date", "Ano / data"), ("track", "Número da faixa")] {
+                    let caption = ui.label(label);
+                    ui.add_enabled(!edit.busy, egui::TextEdit::singleline(edit.tags.entry(key.into()).or_default()).desired_width(f32::INFINITY)).labelled_by(caption.id);
+                }
+                if ui.add_enabled(!edit.busy, egui::Button::new("Escolher capa JPG/PNG")).clicked() {
+                    edit.cover = rfd::FileDialog::new().add_filter("Capa", &["jpg", "jpeg", "png"]).pick_file();
+                }
+                if let Some(path) = &edit.cover { small(ui, &path.display().to_string()); }
+                small(ui, "Capa personalizada: MP3, M4A e FLAC. Arquivos concluídos recebem backup .bak antes da alteração.");
+                if ui.add_enabled(!edit.busy, egui::Button::new(if edit.busy { "Salvando…" } else { "Salvar informações" })).clicked() {
+                    submit = true;
+                    edit.busy = true;
+                }
+            });
         if submit {
             let e = self.engine.clone();
             let tx = self.tx.clone();
@@ -1347,7 +1359,17 @@ impl App {
         if self.state.onboarded {
             return;
         }
-        egui::Modal::new(egui::Id::new("welcome")).show(ctx,|ui|{ui.set_width(480.);small(ui,"BEM-VINDO AO SEU NOVO ACERVO");ui.label(RichText::new("Onde suas músicas vão morar?").size(25.).strong());ui.label("Escolha a pasta para salvar os áudios. Ela pode ser trocada a qualquer momento no topo da tela inicial.");ui.add_space(12.);ui.label(self.state.settings.output_dir.display().to_string());ui.add_space(12.);if ui.button("Escolher outra pasta").clicked(){self.choose_output();}if primary(ui,"Usar esta pasta e começar").clicked(){self.result(self.engine.onboard());}});
+        egui::Modal::new(egui::Id::new("welcome")).show(ctx, |ui| {
+            ui.set_width(480.);
+            small(ui, "BEM-VINDO AO SEU NOVO ACERVO");
+            ui.label(RichText::new("Onde suas músicas vão morar?").size(25.).strong());
+            ui.label("Escolha a pasta para salvar os áudios. Ela pode ser trocada a qualquer momento no topo da tela inicial.");
+            ui.add_space(12.);
+            ui.label(self.state.settings.output_dir.display().to_string());
+            ui.add_space(12.);
+            if ui.button("Escolher outra pasta").clicked() { self.choose_output(); }
+            if primary(ui, "Usar esta pasta e começar").clicked() { self.result(self.engine.onboard()); }
+        });
     }
     fn player(&mut self, ctx: &egui::Context) {
         let Some(player) = &self.player else { return };
@@ -1408,10 +1430,9 @@ impl App {
                         if ui
                             .add(egui::Slider::new(&mut seek, 0.0..=max).show_value(false))
                             .drag_stopped()
+                            && let Err(e) = p.player.try_seek(Duration::from_secs_f64(seek))
                         {
-                            if let Err(e) = p.player.try_seek(Duration::from_secs_f64(seek)) {
-                                err = Some(e.to_string());
-                            }
+                            err = Some(e.to_string());
                         }
                         small(ui, &time(pos));
                     });
@@ -1470,12 +1491,11 @@ impl eframe::App for App {
                 }
             })
         });
-        if !ctx.wants_keyboard_input() {
-            if let Some(text) = pasted {
-                if http_url(text.trim()).is_ok() {
-                    self.open_link(text);
-                }
-            }
+        if !ctx.wants_keyboard_input()
+            && let Some(text) = pasted
+            && http_url(text.trim()).is_ok()
+        {
+            self.open_link(text);
         }
         self.sidebar(ctx);
         self.player(ctx);
@@ -1523,9 +1543,9 @@ impl eframe::App for App {
                         .show(ui, |ui| {
                             ui.set_max_width(480.);
                             ui.label(RichText::new(text).color(if *error {
-                                ERROR
+                                error_text(ui)
                             } else {
-                                Color32::WHITE
+                                ui.visuals().text_color()
                             }));
                         });
                 });
@@ -1725,6 +1745,20 @@ fn muted_color(ui: &egui::Ui) -> Color32 {
         Color32::from_rgb(95, 105, 91)
     }
 }
+fn accent_text(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        ACCENT
+    } else {
+        Color32::from_rgb(61, 103, 35)
+    }
+}
+fn error_text(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        ERROR
+    } else {
+        Color32::from_rgb(164, 48, 43)
+    }
+}
 fn waveform(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(29., 39.), egui::Sense::hover());
     for (i, h) in [17., 28., 36., 24., 12.].iter().enumerate() {
@@ -1732,7 +1766,7 @@ fn waveform(ui: &mut egui::Ui) {
         ui.painter().rect_filled(
             egui::Rect::from_center_size(center, Vec2::new(3., *h)),
             2,
-            ACCENT,
+            accent_text(ui),
         );
     }
 }

@@ -18,7 +18,7 @@ pub fn csv(jobs: &[Job]) -> String {
                 j.status.label(),
                 &j.output_path.to_string_lossy(),
             ]
-            .map(|v| cell(v))
+            .map(cell)
             .join(";"),
         );
         out.push_str("\r\n");

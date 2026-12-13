@@ -342,10 +342,10 @@ impl Engine {
                     launches.push((j.clone(), cancel));
                 }
             }
-            if !launches.is_empty() {
-                if let Err(e) = self.store.save(&s) {
-                    self.notice(format!("Falha ao salvar a fila: {e}"));
-                }
+            if !launches.is_empty()
+                && let Err(e) = self.store.save(&s)
+            {
+                self.notice(format!("Falha ao salvar a fila: {e}"));
             }
         }
         if !launches.is_empty() {
@@ -383,12 +383,11 @@ impl Engine {
                 }
                 engine.active.lock().unwrap().remove(&job.id);
                 let notify_completed = engine.state.lock().unwrap().settings.notifications;
-                if notify_completed {
-                    if let Ok(completed) = engine.job(&job.id) {
-                        if completed.status == Status::Completed {
-                            engine.notice(format!("Áudio pronto: {}", completed.entry.title));
-                        }
-                    }
+                if notify_completed
+                    && let Ok(completed) = engine.job(&job.id)
+                    && completed.status == Status::Completed
+                {
+                    engine.notice(format!("Áudio pronto: {}", completed.entry.title));
                 }
                 engine.notify();
                 engine.pump();
@@ -599,28 +598,27 @@ impl Engine {
                     if board.is_none() {
                         board = arboard::Clipboard::new().ok();
                     }
-                    if let Some(b) = board.as_mut() {
-                        if let Ok(text) = b.get_text() {
-                            if text != last_clip {
-                                last_clip = text.clone();
-                                if let Ok(u) = url::Url::parse(text.trim()) {
-                                    let host = u.host_str().unwrap_or("");
-                                    if [
-                                        "youtube.com",
-                                        "www.youtube.com",
-                                        "music.youtube.com",
-                                        "youtu.be",
-                                        "soundcloud.com",
-                                        "www.soundcloud.com",
-                                        "vimeo.com",
-                                    ]
-                                    .contains(&host)
-                                        || host.ends_with(".bandcamp.com")
-                                    {
-                                        let _ = clipboard.send(text);
-                                        e.notify();
-                                    }
-                                }
+                    if let Some(b) = board.as_mut()
+                        && let Ok(text) = b.get_text()
+                        && text != last_clip
+                    {
+                        last_clip = text.clone();
+                        if let Ok(u) = url::Url::parse(text.trim()) {
+                            let host = u.host_str().unwrap_or("");
+                            if [
+                                "youtube.com",
+                                "www.youtube.com",
+                                "music.youtube.com",
+                                "youtu.be",
+                                "soundcloud.com",
+                                "www.soundcloud.com",
+                                "vimeo.com",
+                            ]
+                            .contains(&host)
+                                || host.ends_with(".bandcamp.com")
+                            {
+                                let _ = clipboard.send(text);
+                                e.notify();
                             }
                         }
                     }

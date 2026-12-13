@@ -105,6 +105,35 @@ fn run() -> Result<()> {
         println!("{}: {} faixa(s)", found.title, found.entries.len());
         return Ok(());
     }
+    if let Some(index) = args.iter().position(|a| a == "--test-download") {
+        let found = engine.inspect(
+            args.get(index + 1)
+                .context("Informe o link público de teste.")?,
+            Arc::new(AtomicBool::new(false)),
+        )?;
+        anyhow::ensure!(
+            found.entries.len() == 1,
+            "O teste aceita somente uma faixa."
+        );
+        let (ids, _) = engine.add(found.entries)?;
+        anyhow::ensure!(!ids.is_empty(), "A faixa de teste já está no perfil.");
+        engine.action("start", &ids)?;
+        let started = Instant::now();
+        loop {
+            let job = engine.job(&ids[0])?;
+            if job.status == Status::Completed {
+                println!("{}", job.output_path.display());
+                break;
+            }
+            if job.status == Status::Failed || started.elapsed() > Duration::from_secs(240) {
+                engine.shutdown();
+                anyhow::bail!("Download de teste: {}", job.message);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        engine.shutdown();
+        return Ok(());
+    }
     let smoke = args
         .iter()
         .position(|a| a == "--test-ui")
