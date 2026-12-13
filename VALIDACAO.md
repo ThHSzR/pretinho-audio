@@ -60,10 +60,24 @@ A desinstalação silenciosa removeu o executável, registro e atalho. O MP3 e `
 | Linux x64 | 14 passaram | Abertura/renderização em Xvfb | DEB, AppImage e tar.gz |
 | Linux ARM64 | 14 passaram | Abertura/renderização em Xvfb | DEB, AppImage e tar.gz |
 
-O fluxo de release repete as verificações para a tag publicada e só publica se os cinco alvos passarem. As capturas automatizadas foram inspecionadas visualmente no Windows; não houve operação manual em um computador macOS/Linux de uso diário.
+O fluxo de release repete as verificações para a tag publicada e só publica se os cinco alvos passarem. As capturas dos runners Linux e macOS também foram inspecionadas visualmente; não houve operação manual em um computador macOS/Linux de uso diário.
+
+## Release publicada — PASSOU
+
+A [release v2.0.0](https://github.com/ThHSzR/pretinho-audio/releases/tag/v2.0.0), commit `9e0f038`, foi publicada após os cinco alvos passarem novamente na [execução da tag](https://github.com/ThHSzR/pretinho-audio/actions/runs/49064241553).
+
+Os 12 links de pacotes responderam HTTP 200 com o tamanho esperado. Os SHA-256 do manifesto foram conciliados com os digests dos 12 assets calculados pelo GitHub. O instalador Windows foi baixado e teve seu hash calculado localmente:
+
+```text
+Pretinho-Audio-2.0.0-Windows-x64-Setup.exe
+70.050.179 bytes
+SHA-256: bf8fdad4b70f27e6e310ce1736ad357cb9ac82f6eabd03ba6b43a73f03c07e9e
+```
+
+Esse pacote oficial MSVC passou também pelo teste local de instalação, atalho do menu Iniciar, diagnóstico dos auxiliares, conversão WAV → MP3 e desinstalação com preservação dos hashes da música e da fila. A instalação de teste foi removida; o instalador publicado permanece disponível para instalação pelo usuário.
 
 ## Limites da validação
 
-Não foram testados todos os sites suportados por yt-dlp, todas as versões de Windows/macOS/Linux, Windows ARM por emulação ou todo ambiente de bandeja Linux. O player foi exercitado por integração de código; não há registro de escuta humana de todos os codecs. Assinatura comercial, notarização Apple, login de navegador, Spotify/iTunes e capítulos não fazem parte desta versão.
+Não foram testados todos os sites suportados por yt-dlp, todas as versões de Windows/macOS/Linux, Windows ARM por emulação ou todo ambiente de bandeja Linux. A reprodução sonora não foi validada por escuta humana nem coberta por testes com todos os codecs. Assinatura comercial, notarização Apple, login de navegador, Spotify/iTunes e capítulos não fazem parte desta versão.
 
 As capturas do README mostram o aplicativo real com fila vazia e um caminho de destino de exemplo. Não representam downloads ou progresso simulado.

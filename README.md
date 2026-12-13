@@ -14,11 +14,11 @@ Os pacotes prontos incluem yt-dlp, FFmpeg, FFprobe e QuickJS-NG. **Não é neces
 
 | Sistema | Instalar | Outras opções |
 | --- | --- | --- |
-| Windows 10/11 x64 | [Instalador em português](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-Windows-x64-Setup.exe) | [ZIP portátil](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-Windows-x64.zip) |
-| macOS Apple Silicon | [DMG arm64](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-macOS-arm64.dmg) | [ZIP arm64](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-macOS-arm64.zip) |
-| macOS Intel | [DMG x64](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-macOS-x64.dmg) | [ZIP x64](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-macOS-x64.zip) |
-| Linux x64 | [DEB](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-Linux-x64.deb) | [AppImage](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-Linux-x64.AppImage) · [tar.gz](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-Linux-x64.tar.gz) |
-| Linux ARM64 | [DEB arm64](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-Linux-arm64.deb) | [AppImage arm64](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-Linux-arm64.AppImage) · [tar.gz arm64](https://github.com/ThHSzR/pretinho-audio/releases/latest/download/Pretinho-Audio-2.0.0-Linux-arm64.tar.gz) |
+| Windows 10/11 x64 | [Instalador em português](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-Windows-x64-Setup.exe) | [ZIP portátil](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-Windows-x64.zip) |
+| macOS Apple Silicon | [DMG arm64](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-macOS-arm64.dmg) | [ZIP arm64](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-macOS-arm64.zip) |
+| macOS Intel | [DMG x64](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-macOS-x64.dmg) | [ZIP x64](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-macOS-x64.zip) |
+| Linux x64 | [DEB](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-Linux-x64.deb) | [AppImage](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-Linux-x64.AppImage) · [tar.gz](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-Linux-x64.tar.gz) |
+| Linux ARM64 | [DEB arm64](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-Linux-arm64.deb) | [AppImage arm64](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-Linux-arm64.AppImage) · [tar.gz arm64](https://github.com/ThHSzR/pretinho-audio/releases/download/v2.0.0/Pretinho-Audio-2.0.0-Linux-arm64.tar.gz) |
 
 [Todas as versões, hashes e notas](https://github.com/ThHSzR/pretinho-audio/releases) · [Compilações e testes](https://github.com/ThHSzR/pretinho-audio/actions)
 
@@ -62,6 +62,8 @@ chmod +x Pretinho-Audio-2.0.0-Linux-x64.AppImage
 ```
 
 O AppImage exige FUSE no host. O tar.gz é uma alternativa portátil: extraia o diretório inteiro e execute `pretinho-audio`. As compilações Linux usam Ubuntu 24.04/glibc; não são pacotes Alpine/musl. A interface requer OpenGL e bibliotecas gráficas do desktop. A bandeja depende do suporte a StatusNotifier/AppIndicator do ambiente; se ela não puder ser criada, fechar a janela encerra o programa para evitar deixá-lo inacessível.
+
+No Linux, os seletores de pasta e arquivos usam `xdg-desktop-portal` e um backend compatível com o ambiente (GNOME, KDE ou GTK). Desktops mínimos podem precisar instalar/configurar esses componentes para que os diálogos abram.
 
 ## Usar
 
