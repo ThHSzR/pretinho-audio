@@ -48,3 +48,23 @@ Na [execução de CI da implementação](https://github.com/ThHSzR/pretinho-audi
 O pacote Windows GNU-LLVM gerado localmente passou pelo diagnóstico dos quatro auxiliares com `PRETINHO_TOOL_DIR` removido do ambiente. O executável empacotado retornou 10 resultados na busca real e decodificou uma miniatura da fonte em 320 × 180. O teste não substituiu a instalação 2.0 aberta no computador do usuário.
 
 O instalador local foi compilado com NSIS. O pacote publicado utiliza a compilação MSVC do CI; os hashes definitivos ficam na release.
+
+## Pacote Windows MSVC final — PASSOU
+
+O commit final `7ecdb1a` passou novamente nos cinco alvos na [execução da branch principal](https://github.com/ThHSzR/pretinho-audio/actions/runs/49195298769). Os mesmos 25 testes foram executados em cada alvo, além do empacotamento e das verificações específicas de cada sistema.
+
+O artefato Windows da tag `v2.1.0` foi baixado do CI e extraído integralmente. Com perfil separado e sem `PRETINHO_TOOL_DIR`, `Pretinho Audio.exe --diagnostics` confirmou os quatro auxiliares incluídos. `--test-search "Daft Punk Get Lucky"` retornou 10 resultados, e `--test-thumbnail` decodificou uma das miniaturas reais em 320 × 180. O executável MSVC possui **8.800.256 bytes**; o instalador NSIS, **70.547.985 bytes**. Tamanho de arquivo não é uma medição de RAM.
+
+A instalação 2.0 em uso não foi substituída. A instalação silenciosa, o atalho do menu Iniciar e o diagnóstico do executável instalado foram verificados no runner Windows isolado do CI.
+
+## Publicação e downloads — PASSOU
+
+A [execução da tag v2.1.0](https://github.com/ThHSzR/pretinho-audio/actions/runs/49195298771), no commit `7ecdb1a`, terminou com sucesso nos cinco alvos e no job de publicação. A primeira tentativa **falhou no envio do artefato macOS Intel**, com erro de conexão `EPIPE` e timeout do serviço de artefatos, após os testes passarem. Esse job foi reexecutado; testes, abertura da interface, empacotamento e envio passaram na segunda tentativa. Os outros quatro alvos não precisaram ser repetidos.
+
+A [release pública 2.1.0](https://github.com/ThHSzR/pretinho-audio/releases/tag/v2.1.0) contém os 12 pacotes referenciados no README e `SHA256SUMS.txt`. Todos os 12 links responderam HTTP 200 com o tamanho esperado. Os hashes do manifesto coincidem com os digests da API do GitHub. Os arquivos Windows armazenados localmente foram também verificados pelo conteúdo, confirmando que o artefato MSVC testado é o pacote publicado.
+
+SHA-256 do instalador Windows:
+
+```text
+c5491fffbd7fac3ebd44d5029ca861f61eb04d8468bf2c9fae62e9d455dcafef
+```
