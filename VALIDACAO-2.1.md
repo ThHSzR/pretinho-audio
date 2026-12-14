@@ -40,3 +40,11 @@ O teste de seleção na interface e o teste de rede são verificações compleme
 O aplicativo continua usando o schema 2. Os novos campos de título exibido e canal possuem valores padrão para ler entradas antigas. Nenhuma rotina nova move músicas ou apaga a fila. O instalador Windows possui uma guarda para pedir o fechamento do aplicativo antes de atualizar arquivos em uso.
 
 O workflow compila e testa Windows x64/MSVC, macOS Intel/Apple Silicon e Linux x64/ARM64. A publicação por tag continua condicionada ao sucesso dos cinco alvos. Execuções em runners não substituem validação em toda versão de sistema e hardware.
+
+## Compilações e pacote — PASSOU
+
+Na [execução de CI da implementação](https://github.com/ThHSzR/pretinho-audio/actions/runs/49194228921), commit `87e1123`, os cinco alvos concluíram testes e empacotamento com sucesso. Foram 25 testes por alvo; Linux e macOS também abriram/renderizaram a janela nativa, e Windows verificou instalação silenciosa, atalho do menu Iniciar e diagnóstico do executável instalado.
+
+O pacote Windows GNU-LLVM gerado localmente passou pelo diagnóstico dos quatro auxiliares com `PRETINHO_TOOL_DIR` removido do ambiente. O executável empacotado retornou 10 resultados na busca real e decodificou uma miniatura da fonte em 320 × 180. O teste não substituiu a instalação 2.0 aberta no computador do usuário.
+
+O instalador local foi compilado com NSIS. O pacote publicado utiliza a compilação MSVC do CI; os hashes definitivos ficam na release.

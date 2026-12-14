@@ -1050,6 +1050,11 @@ impl App {
                                             ("cancel", "Cancelar download"),
                                             ("remove", "Remover da lista"),
                                         ] {
+                                            if (a == "reveal" && j.status != Status::Completed)
+                                                || (a == "cancel" && j.status == Status::Completed)
+                                            {
+                                                continue;
+                                            }
                                             if ui.button(label).clicked() {
                                                 self.job_action(&j, a);
                                                 ui.close();
