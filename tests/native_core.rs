@@ -134,6 +134,43 @@ fn playlist_metadata_and_youtube_dedup() {
     other.url += "&t=10";
     assert_eq!(entry_key(&e, "mp3"), entry_key(&other, "mp3"));
 }
+
+#[test]
+fn reads_version_two_jobs_without_new_search_metadata() {
+    let dir = temp();
+    let mut state = State::default();
+    state.settings.output_dir = dir.path().join("music");
+    state.jobs.push(Job {
+        id: id(),
+        status: Status::Paused,
+        entry: Entry {
+            url: "https://example.com/previous-track".into(),
+            title: "Faixa da versão anterior".into(),
+            artist: "Artista anterior".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let expected_id = state.jobs[0].id.clone();
+    let mut value = serde_json::to_value(state).unwrap();
+    let job = value["jobs"][0].as_object_mut().unwrap();
+    job.remove("displayTitle");
+    job.remove("channel");
+    fs::write(
+        dir.path().join("state.json"),
+        serde_json::to_vec(&value).unwrap(),
+    )
+    .unwrap();
+    let (_, loaded) = Store::load(dir.path().to_path_buf()).unwrap();
+    assert_eq!(loaded.schema, 2);
+    assert_eq!(loaded.jobs.len(), 1);
+    assert_eq!(loaded.jobs[0].id, expected_id);
+    assert_eq!(loaded.jobs[0].entry.title, "Faixa da versão anterior");
+    assert_eq!(loaded.jobs[0].entry.artist, "Artista anterior");
+    assert_eq!(loaded.jobs[0].status, Status::Paused);
+    assert!(loaded.jobs[0].entry.display_title.is_empty());
+    assert!(loaded.jobs[0].entry.channel.is_empty());
+}
 #[test]
 fn dedup_and_remove_preserve_files() {
     let d = temp();

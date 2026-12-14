@@ -10,12 +10,14 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import tomllib
 import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "native-dist"
-VERSION = "2.0.0"
+with (ROOT / "Cargo.toml").open("rb") as manifest:
+    VERSION = tomllib.load(manifest)["package"]["version"]
 SYSTEM = platform.system()
 ARCH = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
 
@@ -83,7 +85,7 @@ def windows():
         raise RuntimeError("NSIS não encontrado. Defina MAKENSIS ou instale NSIS no ambiente de compilação.")
     script = DIST / "native-installer-utf8.nsi"
     script.write_text((ROOT / "assets/native-installer.nsi").read_text(encoding="utf-8"), encoding="utf-8-sig")
-    run(nsis, f"/DPROJECT_DIR={ROOT}", f"/DBUNDLE_DIR={folder}", f"/DOUTPUT_FILE={DIST / (folder.name + '-Setup.exe')}", script)
+    run(nsis, f"/DPROJECT_DIR={ROOT}", f"/DAPP_VERSION={VERSION}", f"/DBUNDLE_DIR={folder}", f"/DOUTPUT_FILE={DIST / (folder.name + '-Setup.exe')}", script)
 
 def macos():
     stage = DIST / f"mac-stage-{ARCH}"

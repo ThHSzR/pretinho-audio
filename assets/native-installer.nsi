@@ -22,6 +22,15 @@ Page custom ShortcutsPage ShortcutsLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "PortugueseBR"
 
+Function .onInit
+  FindWindow $0 "" "Pretinho Audio"
+  ${If} $0 != 0
+    MessageBox MB_OK|MB_ICONINFORMATION "Feche o Pretinho Audio, inclusive pela bandeja, antes de instalar a atualização." /SD IDOK
+    SetErrorLevel 23
+    Abort
+  ${EndIf}
+FunctionEnd
+
 Function ShortcutsPage
   !insertmacro MUI_HEADER_TEXT "Seus atalhos" "Acesse o Pretinho Audio do jeito que preferir."
   nsDialogs::Create 1018
@@ -49,7 +58,7 @@ Section "Instalar"
     CreateShortCut "$DESKTOP\Pretinho Audio.lnk" "$INSTDIR\Pretinho Audio.exe" "" "$INSTDIR\icon.ico"
   ${EndIf}
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PretinhoAudio" "DisplayName" "Pretinho Audio"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PretinhoAudio" "DisplayVersion" "2.0.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PretinhoAudio" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PretinhoAudio" "Publisher" "Pretinho Audio contributors"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PretinhoAudio" "UninstallString" '$\"$INSTDIR\Desinstalar.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PretinhoAudio" "InstallLocation" "$INSTDIR"

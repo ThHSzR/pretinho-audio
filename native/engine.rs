@@ -110,8 +110,27 @@ impl Tools {
             url,
             title,
             is_playlist,
+            is_search: false,
             entries,
         })
+    }
+    pub fn search_youtube(&self, query: &str, cancel: Arc<AtomicBool>) -> Result<Inspection> {
+        let query = crate::discovery::search_query(query)?;
+        let mut args = self.base();
+        args.extend(
+            [
+                "--dump-single-json",
+                "--flat-playlist",
+                "--skip-download",
+                "--",
+            ]
+            .map(str::to_string),
+        );
+        args.push(format!("ytsearch10:{query}"));
+        let text = process::run(&self.ytdlp, &args, cancel, Duration::from_secs(90), |_| {})?;
+        let value =
+            serde_json::from_str(&text).context("O YouTube retornou uma resposta inválida.")?;
+        crate::discovery::search_results(&value, &query)
     }
     pub fn diagnostics(&self) -> Vec<(String, Result<String, String>)> {
         [
@@ -192,6 +211,10 @@ impl Engine {
     pub fn inspect(&self, url: &str, cancel: Arc<AtomicBool>) -> Result<Inspection> {
         let _operation = self.operation(cancel.clone());
         self.tools.inspect(url, cancel)
+    }
+    pub fn search_youtube(&self, query: &str, cancel: Arc<AtomicBool>) -> Result<Inspection> {
+        let _operation = self.operation(cancel.clone());
+        self.tools.search_youtube(query, cancel)
     }
     fn operation(&self, cancel: Arc<AtomicBool>) -> Operation<'_> {
         let mut operations = self.operations.lock().unwrap();
@@ -993,6 +1016,7 @@ mod tests {
             url: "https://example.com/list".into(),
             title: "Lista".into(),
             is_playlist: true,
+            is_search: false,
             entries: vec![entry(1)],
         };
         engine.subscribe(&found).unwrap();

@@ -42,6 +42,13 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let tools = Tools::discover();
+    if let Some(index) = args.iter().position(|arg| arg == "--test-thumbnail") {
+        let image = pretinho_audio::thumbnail::load(
+            args.get(index + 1).context("Informe a URL da miniatura.")?,
+        )?;
+        println!("{}x{}", image.size[0], image.size[1]);
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--diagnostics") {
         let mut failed = false;
         for (name, result) in tools.diagnostics() {
@@ -66,6 +73,18 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let engine = Engine::new(dir.clone(), tools)?;
+    if let Some(index) = args.iter().position(|arg| arg == "--test-search") {
+        let found = engine.search_youtube(
+            args.get(index + 1).context("Informe a pesquisa.")?,
+            Arc::new(AtomicBool::new(false)),
+        )?;
+        println!(
+            "{}",
+            serde_json::json!({"query":found.title,"count":found.entries.len(),"results":found.entries})
+        );
+        engine.shutdown();
+        return Ok(());
+    }
     if let Some(index) = args.iter().position(|a| a == "--test-convert") {
         let input = PathBuf::from(
             args.get(index + 1)
@@ -78,6 +97,7 @@ fn run() -> Result<()> {
         }
         engine.configure(settings)?;
         let (ids, _) = engine.add_local(vec![input])?;
+        anyhow::ensure!(!ids.is_empty(), "O arquivo de teste já está neste perfil.");
         let start = Instant::now();
         loop {
             let job = engine.job(&ids[0])?;

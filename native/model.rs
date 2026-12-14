@@ -102,6 +102,8 @@ pub struct Entry {
     pub duration: f64,
     pub thumbnail: String,
     pub source: String,
+    pub display_title: String,
+    pub channel: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -192,6 +194,7 @@ pub struct Inspection {
     pub url: String,
     pub title: String,
     pub is_playlist: bool,
+    pub is_search: bool,
     pub entries: Vec<Entry>,
 }
 
@@ -333,6 +336,12 @@ pub fn normalize(value: &serde_json::Value, playlist: &str, index: usize) -> Opt
         duration: value.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.),
         thumbnail: get("thumbnail"),
         source,
+        display_title: get("title"),
+        channel: if get("channel").is_empty() {
+            get("uploader")
+        } else {
+            get("channel")
+        },
         ..Default::default()
     })
 }

@@ -1,8 +1,8 @@
 use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Stroke, Vec2};
-use pretinho_audio::{engine::Engine, export, model::*};
+use pretinho_audio::{discovery, engine::Engine, export, model::*, thumbnail};
 use rodio::Source;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::PathBuf,
     sync::{
@@ -31,6 +31,7 @@ enum View {
 enum Event {
     Inspected(u64, Result<Inspection, String>),
     InspectionDone(u64),
+    Thumbnail(u64, String, Option<egui::ColorImage>),
     TagsDone(Result<(), String>),
     Diagnostics(Vec<(String, Result<String, String>)>),
 }
@@ -52,8 +53,14 @@ struct Player {
     artist: String,
     duration: f64,
 }
+enum ThumbnailState {
+    Loading,
+    Ready(egui::TextureHandle),
+    Unavailable,
+}
 
 pub struct App {
+    ctx: egui::Context,
     engine: Arc<Engine>,
     state: State,
     seen: u64,
@@ -68,6 +75,12 @@ pub struct App {
     analysis_busy: bool,
     generation: u64,
     analysis_cancel: Arc<AtomicBool>,
+    discovery_error: Option<String>,
+    searching_youtube: bool,
+    bulk_input: bool,
+    focus_search: bool,
+    thumbnails: HashMap<String, ThumbnailState>,
+    clipboard_reader: fn() -> Result<String, String>,
     found: Vec<Found>,
     result_search: String,
     edit: Option<Edit>,
@@ -86,6 +99,8 @@ pub struct App {
     volume: f32,
     smoke: Option<PathBuf>,
     smoke_frame: u32,
+    smoke_started: Instant,
+    smoke_requested: bool,
 }
 impl App {
     pub fn new(
@@ -107,7 +122,8 @@ impl App {
         style
             .text_styles
             .insert(egui::TextStyle::Small, FontId::proportional(11.));
-        cc.egui_ctx.set_style(style);
+        cc.egui_ctx.set_style_of(egui::Theme::Dark, style.clone());
+        cc.egui_ctx.set_style_of(egui::Theme::Light, style);
         let state = engine.snapshot();
         let draft = state.settings.clone();
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -123,6 +139,7 @@ impl App {
         #[cfg(test)]
         let tray = None;
         let mut app = Self {
+            ctx: cc.egui_ctx.clone(),
             engine,
             state,
             seen: 0,
@@ -137,6 +154,12 @@ impl App {
             analysis_busy: false,
             generation: 0,
             analysis_cancel: Arc::new(AtomicBool::new(false)),
+            discovery_error: None,
+            searching_youtube: false,
+            bulk_input: false,
+            focus_search: false,
+            thumbnails: HashMap::new(),
+            clipboard_reader: read_clipboard,
             found: vec![],
             result_search: String::new(),
             edit: None,
@@ -155,9 +178,17 @@ impl App {
             volume: 0.7,
             smoke,
             smoke_frame: 0,
+            smoke_started: Instant::now(),
+            smoke_requested: false,
         };
         if !app.engine.store.warning.is_empty() {
             app.message(app.engine.store.warning.clone(), true);
+        }
+        if app.smoke.is_some()
+            && let Ok(query) = std::env::var("PRETINHO_TEST_QUERY")
+        {
+            app.url = query;
+            app.analyze();
         }
         app
     }
@@ -204,22 +235,42 @@ impl App {
             e.notice("Diagnóstico concluído.");
         });
     }
-    fn events(&mut self) {
+    fn events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Inspected(g, r) if g == self.generation => match r {
                     Ok(v) => {
-                        let selected = (0..v.entries.len()).collect();
+                        self.searching_youtube = v.is_search;
+                        let selected = if v.is_search {
+                            HashSet::new()
+                        } else {
+                            (0..v.entries.len()).collect()
+                        };
+                        if v.is_search && !cfg!(test) {
+                            self.load_thumbnails(ctx, &v);
+                        }
                         self.found.push(Found {
                             value: v,
                             selected,
                             subscribe: false,
                         });
                     }
-                    Err(e) => self.message(e, true),
+                    Err(e) => self.discovery_error = Some(e),
                 },
                 Event::InspectionDone(g) if g == self.generation => {
                     self.analysis_busy = false;
+                }
+                Event::Thumbnail(g, url, image) if g == self.generation => {
+                    let texture = image
+                        .map(|image| {
+                            ThumbnailState::Ready(ctx.load_texture(
+                                format!("search-{g}-{url}"),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            ))
+                        })
+                        .unwrap_or(ThumbnailState::Unavailable);
+                    self.thumbnails.insert(url, texture);
                 }
                 Event::TagsDone(r) => {
                     if let Some(edit) = &mut self.edit {
@@ -255,44 +306,119 @@ impl App {
         }
     }
     fn open_link(&mut self, text: String) {
+        self.stop_analysis();
+        self.bulk_input = text.lines().count() > 1;
         self.url = text;
         self.link_open = true;
         self.found.clear();
         self.result_search.clear();
+        self.discovery_error = None;
+        self.thumbnails.clear();
+    }
+    fn stop_analysis(&mut self) {
+        self.analysis_cancel.store(true, Ordering::Relaxed);
+        self.generation += 1;
+        self.analysis_busy = false;
+    }
+    fn paste_link(&mut self) {
+        let text = match (self.clipboard_reader)() {
+            Ok(text) => text,
+            Err(_) => {
+                self.message(
+                    "Não foi possível ler um texto da área de transferência.",
+                    true,
+                );
+                return;
+            }
+        };
+        match discovery::parse_input(&text) {
+            Ok(discovery::Input::Links(_)) => {
+                self.open_link(text.trim().to_string());
+                self.analyze();
+            }
+            _ => self.message(
+                "Copie um link de vídeo, playlist ou canal e clique em Colar link.",
+                true,
+            ),
+        }
+    }
+    fn load_thumbnails(&mut self, ctx: &egui::Context, found: &Inspection) {
+        let urls: Vec<_> = found
+            .entries
+            .iter()
+            .map(|entry| entry.thumbnail.clone())
+            .filter(|url| !url.is_empty())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        for url in &urls {
+            self.thumbnails.insert(url.clone(), ThumbnailState::Loading);
+        }
+        let generation = self.generation;
+        for batch in urls.chunks(5) {
+            let batch = batch.to_vec();
+            let cancel = self.analysis_cancel.clone();
+            let engine = self.engine.clone();
+            let tx = self.tx.clone();
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                for url in batch {
+                    if cancel.load(Ordering::Relaxed) || engine.closing.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let image = thumbnail::load(&url).ok();
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let _ = tx.send(Event::Thumbnail(generation, url, image));
+                    ctx.request_repaint();
+                }
+            });
+        }
     }
     fn analyze(&mut self) {
-        let mut seen = HashSet::new();
-        let urls: Vec<String> = self
-            .url
-            .split_whitespace()
-            .map(str::to_string)
-            .filter(|url| seen.insert(url.clone()))
-            .collect();
-        if urls.is_empty() || urls.len() > 50 {
-            self.message("Cole de 1 a 50 links, separados por linha.", true);
-            return;
-        }
-        self.analysis_cancel.store(true, Ordering::Relaxed);
-        self.analysis_cancel = Arc::new(AtomicBool::new(false));
-        self.generation += 1;
-        self.analysis_busy = true;
+        self.stop_analysis();
+        self.link_open = true;
         self.found.clear();
+        self.thumbnails.clear();
+        self.discovery_error = None;
+        self.result_search.clear();
+        let input = match discovery::parse_input(&self.url) {
+            Ok(input) => input,
+            Err(error) => {
+                self.discovery_error = Some(error.to_string());
+                return;
+            }
+        };
+        self.searching_youtube = matches!(input, discovery::Input::Search(_));
+        self.analysis_cancel = Arc::new(AtomicBool::new(false));
+        self.analysis_busy = true;
         let generation = self.generation;
         let cancel = self.analysis_cancel.clone();
         let e = self.engine.clone();
         let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let searching_youtube = self.searching_youtube;
         thread::spawn(move || {
-            for url in urls {
+            let requests = match input {
+                discovery::Input::Links(urls) => urls,
+                discovery::Input::Search(query) => vec![query],
+            };
+            for request in requests {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let found = e.inspect(&url, cancel.clone()).map_err(|e| e.to_string());
+                let found = if searching_youtube {
+                    e.search_youtube(&request, cancel.clone())
+                } else {
+                    e.inspect(&request, cancel.clone())
+                }
+                .map_err(|e| e.to_string());
                 let _ = tx.send(Event::Inspected(generation, found));
-                e.version.fetch_add(1, Ordering::Relaxed);
-                e.notice("Análise de link finalizada.");
+                ctx.request_repaint();
             }
             let _ = tx.send(Event::InspectionDone(generation));
-            e.notice("Confira as faixas encontradas.");
+            ctx.request_repaint();
         });
     }
     fn add_found(&mut self) {
@@ -317,6 +443,9 @@ impl App {
                 }
             }
             self.link_open = false;
+            self.stop_analysis();
+            self.selected = ids.iter().cloned().collect();
+            self.thumbnails.clear();
             self.view = View::Queue;
             self.message(
                 format!(
@@ -512,7 +641,7 @@ impl App {
     }
     fn sidebar(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("navigation")
-            .exact_width(205.)
+            .exact_width(190.)
             .resizable(false)
             .frame(
                 egui::Frame::new()
@@ -521,49 +650,49 @@ impl App {
                     } else {
                         Color32::from_rgb(248, 248, 242)
                     })
-                    .inner_margin(20)
-                    .stroke(Stroke::new(1.0_f32, LINE)),
+                    .inner_margin(18),
             )
             .show(ctx, |ui| {
-                ui.add_space(14.);
+                ui.add_space(12.);
                 ui.horizontal(|ui| {
                     waveform(ui);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("pretinho").size(25.).strong());
-                        ui.label(RichText::new("A U D I O").size(9.).color(muted_color(ui)));
+                        ui.label(RichText::new("pretinho").size(24.).strong());
+                        small(ui, "A U D I O");
                     });
                 });
-                ui.add_space(38.);
-                small(ui, "SEU ESPAÇO");
-                ui.add_space(12.);
-                for (v, label) in [
+                ui.add_space(36.);
+                for (view, label) in [
                     (View::Queue, "Fila de downloads"),
                     (View::Library, "Minha biblioteca"),
                     (View::Subscriptions, "Acompanhamentos"),
                 ] {
-                    let active = self.view == v;
-                    let b = egui::Button::new(RichText::new(label).color(if active {
-                        ACCENT
-                    } else {
-                        muted_color(ui)
-                    }))
-                    .fill(if active {
-                        Color32::from_rgb(32, 42, 28)
-                    } else {
-                        Color32::TRANSPARENT
-                    })
-                    .min_size(Vec2::new(165., 39.));
-                    if ui.add(b).clicked() {
-                        self.set_view(v);
+                    let active = self.view == view;
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(label).color(if active {
+                                ACCENT
+                            } else {
+                                muted_color(ui)
+                            }))
+                            .fill(if active {
+                                Color32::from_rgb(32, 42, 28)
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .min_size(Vec2::new(152., 40.)),
+                        )
+                        .clicked()
+                    {
+                        self.set_view(view);
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     small(ui, "Processamento local");
-                    ui.add_space(15.);
-                    ui.separator();
+                    ui.add_space(12.);
                     if ui
                         .add_sized(
-                            [165., 36.],
+                            [152., 34.],
                             egui::Button::new("Sobre o Pretinho")
                                 .selected(self.view == View::About),
                         )
@@ -573,53 +702,63 @@ impl App {
                     }
                     if ui
                         .add_sized(
-                            [165., 36.],
-                            egui::Button::new("⚙   Preferências")
-                                .selected(self.view == View::Settings),
+                            [152., 34.],
+                            egui::Button::new("Preferências").selected(self.view == View::Settings),
                         )
                         .clicked()
                     {
                         self.set_view(View::Settings);
                     }
-                    ui.add_space(26.);
-                    if ui.available_height() > 140. {
-                        egui::Frame::new()
-                            .fill(panel_color(ui))
-                            .stroke(Stroke::new(1.0_f32, LINE))
-                            .corner_radius(8)
-                            .inner_margin(15)
-                            .show(ui, |ui| {
-                                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                                    ui.label(RichText::new("♫").color(accent_text(ui)).size(30.));
-                                    ui.label(RichText::new("O som fica com você.").strong());
-                                    ui.label(
-                                    RichText::new(
-                                        "Converta, organize e leve sua música para onde quiser.",
-                                    )
-                                    .size(11.)
-                                    .color(muted_color(ui)),
-                                );
-                                });
-                            });
-                    }
                 });
             });
     }
+
     fn header(&mut self, ui: &mut egui::Ui, title: &str, subtitle: &str) {
+        ui.label(RichText::new(title).size(29.).strong());
+        ui.label(RichText::new(subtitle).size(12.).color(muted_color(ui)));
+        ui.add_space(16.);
+    }
+    fn search_bar(&mut self, ui: &mut egui::Ui) {
+        let caption = ui.label(RichText::new("Link ou nome da música").size(12.));
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                small(ui, "DÊ PLAY NO QUE É SEU");
-                ui.add_space(4.);
-                ui.label(RichText::new(format!("{title}.")).size(30.).strong());
-                ui.label(RichText::new(subtitle).size(12.).color(muted_color(ui)));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary(ui, "+  Adicionar link").clicked() {
-                    self.open_link(String::new());
-                }
-            });
+            let response = ui
+                .add_sized(
+                    [(ui.available_width() - 220.).max(180.), 36.],
+                    egui::TextEdit::singleline(&mut self.url)
+                        .hint_text("Cole um link ou pesquise no YouTube…"),
+                )
+                .labelled_by(caption.id);
+            if self.focus_search {
+                response.request_focus();
+                self.focus_search = false;
+            }
+            if response.changed() {
+                self.stop_analysis();
+                self.found.clear();
+                self.thumbnails.clear();
+                self.discovery_error = None;
+            }
+            let enter =
+                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let submit = ui
+                .add_enabled(
+                    !self.analysis_busy && !self.url.trim().is_empty(),
+                    egui::Button::new(RichText::new("Buscar").color(Color32::BLACK))
+                        .fill(ACCENT)
+                        .min_size(Vec2::new(82., 36.)),
+                )
+                .clicked();
+            if submit || (enter && !self.analysis_busy) {
+                self.analyze();
+            }
+            if ui
+                .add_sized([108., 36.], egui::Button::new("Colar link"))
+                .on_hover_text("Ler o link copiado e buscar as faixas")
+                .clicked()
+            {
+                self.paste_link();
+            }
         });
-        ui.add_space(18.);
     }
     fn destination(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new()
@@ -656,119 +795,185 @@ impl App {
     fn queue(&mut self, ui: &mut egui::Ui) {
         self.header(
             ui,
-            "Fila de downloads",
-            "Do link para sua biblioteca. Sem complicar.",
+            "Suas músicas",
+            "Pesquise, escolha e baixe para sua biblioteca.",
         );
+        if !(self.link_open && self.bulk_input) {
+            card(ui, |ui| {
+                self.search_bar(ui);
+            });
+        }
+        ui.add_space(10.);
         self.destination(ui);
-        ui.horizontal(|ui| {
-            if ui.button("Analisar link").clicked() {
-                self.open_link(self.url.clone());
-                self.analyze();
-            }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.url)
-                    .hint_text("Cole um link de vídeo, playlist ou canal…")
-                    .desired_width(ui.available_width()),
-            );
-        });
-        ui.add_space(18.);
+        if self.link_open {
+            self.discovery_results(ui);
+            return;
+        }
         let ready = self
             .state
             .jobs
             .iter()
-            .filter(|j| matches!(j.status, Status::Paused | Status::Queued))
+            .filter(|job| matches!(job.status, Status::Paused | Status::Queued))
             .count();
-        let active = self.state.jobs.iter().filter(|j| j.status.active()).count();
+        let active = self
+            .state
+            .jobs
+            .iter()
+            .filter(|job| job.status.active())
+            .count();
         let done = self
             .state
             .jobs
             .iter()
-            .filter(|j| j.status == Status::Completed)
+            .filter(|job| job.status == Status::Completed)
             .count();
         ui.horizontal(|ui| {
-            stat(ui, ready, "na fila");
-            stat(ui, active, "em andamento");
-            stat(ui, done, "concluídas");
+            small(
+                ui,
+                &format!("{ready} na fila  ·  {active} em andamento  ·  {done} concluídas"),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button(format!(
-                        "♫  {}  •  {} kbps  ⚙",
+                ui.menu_button("Mais opções", |ui| {
+                    if ui.button("Adicionar arquivos locais").clicked() {
+                        self.pick_local();
+                        ui.close();
+                    }
+                    if ui.button("Adicionar vários links").clicked() {
+                        self.open_link(String::new());
+                        self.bulk_input = true;
+                        ui.close();
+                    }
+                    if ui.button("Importar links TXT/CSV").clicked() {
+                        self.import_links();
+                        ui.close();
+                    }
+                    if ui.button("Exportar CSV").clicked() {
+                        self.export(false);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Formato e qualidade").clicked() {
+                        self.set_view(View::Settings);
+                        ui.close();
+                    }
+                    if !self.state.jobs.is_empty() {
+                        ui.separator();
+                        ui.label("Mostrar na fila");
+                        for (index, label) in ["Todas", "Em andamento", "Concluídas", "Com erro"]
+                            .iter()
+                            .enumerate()
+                        {
+                            if ui
+                                .selectable_value(&mut self.filter, index as u8, *label)
+                                .clicked()
+                            {
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Selecionar todas as faixas").clicked() {
+                            self.selected =
+                                self.state.jobs.iter().map(|job| job.id.clone()).collect();
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.selected.is_empty(),
+                                egui::Button::new("Limpar seleção"),
+                            )
+                            .clicked()
+                        {
+                            self.selected.clear();
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.selected.is_empty(),
+                                egui::Button::new("Remover selecionadas da lista"),
+                            )
+                            .clicked()
+                        {
+                            self.remove = Some(self.selected.iter().cloned().collect());
+                            ui.close();
+                        }
+                    }
+                });
+                small(
+                    ui,
+                    &format!(
+                        "{} · {} kbps",
                         self.state.settings.format.to_uppercase(),
                         self.state.settings.bitrate
-                    ))
-                    .clicked()
-                {
-                    self.set_view(View::Settings);
-                }
+                    ),
+                );
             });
         });
-        ui.add_space(17.);
-        ui.horizontal(|ui| {
-            for (i, label) in ["Todas", "Em andamento", "Concluídas", "Com erro"]
-                .iter()
-                .enumerate()
-            {
-                ui.selectable_value(&mut self.filter, i as u8, *label);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Exportar CSV").clicked() {
-                    self.export(false);
-                }
-                if ui.button("Importar links").clicked() {
-                    self.import_links();
-                }
-                if ui.button("Arquivos locais").clicked() {
-                    self.pick_local();
+        if self.filter != 0 {
+            ui.horizontal(|ui| {
+                small(
+                    ui,
+                    &format!(
+                        "Filtro: {}",
+                        ["Todas", "Em andamento", "Concluídas", "Com erro"][self.filter as usize]
+                    ),
+                );
+                if ui.small_button("Mostrar todas").clicked() {
+                    self.filter = 0;
                 }
             });
-        });
+        }
+        ui.add_space(5.);
         ui.separator();
-        let indices: Vec<usize> = self
+        let indices = self
             .state
             .jobs
             .iter()
             .enumerate()
-            .filter(|(_, j)| match self.filter {
-                1 => j.status.active() || j.status == Status::Queued,
-                2 => j.status == Status::Completed,
-                3 => j.status == Status::Failed,
+            .filter(|(_, job)| match self.filter {
+                1 => job.status.active() || job.status == Status::Queued,
+                2 => job.status == Status::Completed,
+                3 => job.status == Status::Failed,
                 _ => true,
             })
-            .map(|(i, _)| i)
+            .map(|(index, _)| index)
             .collect();
         self.rows(ui, indices, false);
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("{} faixa(s) selecionada(s)", self.selected.len()))
-                    .size(11.)
-                    .color(muted_color(ui)),
-            );
-            if ui
-                .add_enabled(
-                    !self.selected.is_empty(),
-                    egui::Button::new("Remover da lista"),
-                )
-                .clicked()
-            {
-                self.remove = Some(self.selected.iter().cloned().collect());
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary(ui, "▶  Iniciar fila").clicked() {
-                    self.result(
-                        self.engine
-                            .action("start", &self.selected.iter().cloned().collect::<Vec<_>>()),
-                    );
+        if !self.state.jobs.is_empty() {
+            ui.separator();
+            let scope: Vec<_> = self
+                .state
+                .jobs
+                .iter()
+                .filter(|job| self.selected.is_empty() || self.selected.contains(&job.id))
+                .collect();
+            let running = scope
+                .iter()
+                .any(|job| job.status.active() || job.status == Status::Queued);
+            let actionable = scope.iter().any(|job| job.status != Status::Completed);
+            ui.horizontal(|ui| {
+                if !self.selected.is_empty() {
+                    small(ui, &format!("{} selecionada(s)", self.selected.len()));
                 }
-                if ui.button("Pausar").clicked() {
-                    self.result(
-                        self.engine
-                            .action("pause", &self.selected.iter().cloned().collect::<Vec<_>>()),
-                    );
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if actionable {
+                        let label = match (running, self.selected.is_empty()) {
+                            (true, true) => "Pausar fila",
+                            (true, false) => "Pausar selecionadas",
+                            (false, true) => "Baixar fila",
+                            (false, false) => "Baixar selecionadas",
+                        };
+                        if primary(ui, label).clicked() {
+                            self.result(self.engine.action(
+                                if running { "pause" } else { "start" },
+                                &self.selected.iter().cloned().collect::<Vec<_>>(),
+                            ));
+                        }
+                    }
+                });
             });
-        });
+        }
     }
+
     fn rows(&mut self, ui: &mut egui::Ui, indices: Vec<usize>, library: bool) {
         if indices.is_empty() {
             let h = (ui.available_height() - 66.).max(180.);
@@ -786,12 +991,13 @@ impl App {
                         .strong(),
                     );
                     ui.label(
-                        RichText::new("Adicione links ou arraste arquivos para a janela.")
-                            .color(muted_color(ui)),
+                        RichText::new(if library {
+                            "As faixas concluídas aparecem aqui."
+                        } else {
+                            "Use a busca acima ou arraste arquivos para a janela."
+                        })
+                        .color(muted_color(ui)),
                     );
-                    if ui.button("+  Adicionar áudio").clicked() {
-                        self.open_link(String::new());
-                    }
                 });
             });
             return;
@@ -833,8 +1039,10 @@ impl App {
                                     }
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.menu_button("···", |ui| {
+                                    ui.menu_button("Mais", |ui| {
                                         for (a, label) in [
+                                            ("edit", "Editar tags e capa"),
+                                            ("reveal", "Abrir pasta do arquivo"),
                                             ("logs", "Ver detalhes"),
                                             ("source", "Abrir origem"),
                                             ("up", "Mover para cima"),
@@ -848,13 +1056,6 @@ impl App {
                                             }
                                         }
                                     });
-                                    if ui.button("Tags").clicked() {
-                                        self.job_action(&j, "edit");
-                                    }
-                                    if j.status == Status::Completed && ui.button("Pasta").clicked()
-                                    {
-                                        self.job_action(&j, "reveal");
-                                    }
                                     let action = if j.status == Status::Completed {
                                         "listen"
                                     } else if j.status.active() || j.status == Status::Queued {
@@ -863,7 +1064,11 @@ impl App {
                                         "start"
                                     };
                                     if ui
-                                        .button(if action == "pause" { "Ⅱ" } else { "▶" })
+                                        .button(match action {
+                                            "pause" => "Pausar",
+                                            "listen" => "Ouvir",
+                                            _ => "Baixar",
+                                        })
                                         .clicked()
                                     {
                                         self.job_action(&j, action);
@@ -974,9 +1179,17 @@ impl App {
                         ui.selectable_value(&mut self.sort, i as u8, *v);
                     }
                 });
-            if ui.button("Exportar M3U").clicked() {
-                self.export(true);
-            }
+            ui.menu_button("Mais opções", |ui| {
+                if ui.button("Exportar M3U").clicked() {
+                    self.export(true);
+                    ui.close();
+                }
+                if ui.button("Buscar outra música").clicked() {
+                    self.view = View::Queue;
+                    self.focus_search = true;
+                    ui.close();
+                }
+            });
         });
         ui.add_space(14.);
         let query = self.query.to_lowercase();
@@ -1098,7 +1311,7 @@ impl App {
             "Seu áudio. Organizado, acessível e no seu computador.",
         );
         card(ui, |ui| {
-            ui.heading("Pretinho Audio 2.0.0");
+            ui.heading(format!("Pretinho Audio {}", env!("CARGO_PKG_VERSION")));
             ui.label("Aplicativo nativo em Rust, com interface egui e processamento local por yt-dlp e FFmpeg.");
             ui.label("Sem Electron, Chromium, WebView, Node.js ou servidor de conversão.");
             small(
@@ -1137,126 +1350,240 @@ impl App {
             ui.label("A fila é salva em disco. Remover um registro preserva músicas e arquivos parciais.");
         });
     }
-    fn link_dialog(&mut self, ctx: &egui::Context) {
+    fn discovery_results(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading(if self.searching_youtube {
+                "Resultados no YouTube"
+            } else {
+                "Escolher músicas"
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Voltar à fila").clicked() {
+                    self.link_open = false;
+                    self.stop_analysis();
+                }
+            });
+        });
         if !self.link_open {
             return;
         }
-        let mut open = true;
-        egui::Window::new("Adicionar áudio")
-            .id(egui::Id::new("add-audio"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(700.)
-            .show(ctx, |ui| {
-                let label =
-                    ui.label("Link de vídeo, playlist ou canal • vários links, um por linha");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.url)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("https://www.youtube.com/…"),
-                )
-                .labelled_by(label.id);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !self.analysis_busy,
-                            egui::Button::new(if self.analysis_busy {
-                                "Analisando…"
-                            } else {
-                                "Analisar links"
-                            }),
-                        )
-                        .clicked()
-                    {
-                        self.analyze();
-                    }
-                    if self.analysis_busy {
-                        ui.spinner();
-                        ui.label("Playlists grandes podem demorar.");
-                        if ui.button("Interromper").clicked() {
-                            self.analysis_cancel.store(true, Ordering::Relaxed);
+        if self.bulk_input {
+            let label = ui.label("Links de vídeos, playlists ou canais — um por linha");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.url)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+            if ui
+                .add_enabled(!self.analysis_busy, egui::Button::new("Buscar links"))
+                .clicked()
+            {
+                self.analyze();
+            }
+        }
+        if self.analysis_busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if self.searching_youtube {
+                    "Buscando no YouTube…"
+                } else {
+                    "Lendo faixas e playlists…"
+                });
+            });
+        }
+        if let Some(error) = &self.discovery_error {
+            ui.colored_label(error_text(ui), error);
+        }
+        if self.found.is_empty() {
+            return;
+        }
+        let total: usize = self
+            .found
+            .iter()
+            .map(|found| found.value.entries.len())
+            .sum();
+        if total == 0 {
+            ui.add_space(16.);
+            ui.label("Nenhum resultado encontrado. Tente o nome da música e do artista.");
+            return;
+        }
+        ui.add_space(10.);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(if self.searching_youtube {
+                    format!("{total} resultados no YouTube")
+                } else {
+                    format!("{total} faixa(s) encontrada(s)")
+                })
+                .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button("Seleção", |ui| {
+                    if ui.button("Selecionar todas").clicked() {
+                        for found in &mut self.found {
+                            found.selected = (0..found.value.entries.len()).collect();
                         }
+                        ui.close();
+                    }
+                    if ui.button("Desmarcar todas").clicked() {
+                        for found in &mut self.found {
+                            found.selected.clear();
+                        }
+                        ui.close();
                     }
                 });
-                if !self.found.is_empty() {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button("Selecionar todas").clicked() {
-                            for f in &mut self.found {
-                                f.selected = (0..f.value.entries.len()).collect();
-                            }
-                        }
-                        if ui.button("Desmarcar todas").clicked() {
-                            for f in &mut self.found {
-                                f.selected.clear();
-                            }
-                        }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.result_search)
-                                .hint_text("Filtrar faixas…"),
-                        );
-                    });
-                    let query = self.result_search.to_lowercase();
-                    egui::ScrollArea::vertical()
-                        .max_height(330.)
-                        .show(ui, |ui| {
-                            for f in &mut self.found {
-                                ui.label(RichText::new(&f.value.title).strong());
-                                if f.value.is_playlist {
-                                    ui.checkbox(
-                                        &mut f.subscribe,
-                                        "Acompanhar novidades desta fonte",
-                                    );
-                                }
-                                for (i, e) in f.value.entries.iter().enumerate() {
-                                    if !format!("{} {}", e.title, e.artist)
-                                        .to_lowercase()
-                                        .contains(&query)
-                                    {
-                                        continue;
-                                    }
-                                    let mut checked = f.selected.contains(&i);
-                                    if ui
-                                        .checkbox(
-                                            &mut checked,
-                                            format!("{}  •  {}", e.title, e.artist),
-                                        )
-                                        .changed()
-                                    {
-                                        if checked {
-                                            f.selected.insert(i);
-                                        } else {
-                                            f.selected.remove(&i);
-                                        }
-                                    }
-                                }
-                                ui.separator();
-                            }
-                        });
-                    ui.horizontal(|ui| {
-                        let count: usize = self.found.iter().map(|f| f.selected.len()).sum();
-                        ui.label(format!("{count} faixa(s) selecionada(s)"));
-                        if ui
-                            .add_enabled(
-                                count > 0,
-                                egui::Button::new(
-                                    RichText::new("+  Adicionar à fila").color(Color32::BLACK),
-                                )
-                                .fill(ACCENT),
-                            )
-                            .clicked()
+            });
+        });
+        if total > 10 {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.result_search)
+                    .hint_text("Filtrar faixas desta lista…")
+                    .desired_width(f32::INFINITY),
+            );
+        }
+        let query = self.result_search.to_lowercase();
+        let thumbnails = &self.thumbnails;
+        egui::ScrollArea::vertical()
+            .id_salt("discovery-results")
+            .max_height((ui.available_height() - 60.).max(100.))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for found in &mut self.found {
+                    if found.value.is_playlist {
+                        ui.label(RichText::new(&found.value.title).strong());
+                        ui.checkbox(&mut found.subscribe, "Acompanhar novidades desta fonte");
+                    }
+                    for (index, entry) in found.value.entries.iter().enumerate() {
+                        if !format!("{} {} {}", entry.display_title, entry.title, entry.artist)
+                            .to_lowercase()
+                            .contains(&query)
                         {
-                            self.add_found();
+                            continue;
                         }
-                    });
+                        ui.push_id((&found.value.id, index), |ui| {
+                            let mut selected = found.selected.contains(&index);
+                            egui::Frame::new()
+                                .fill(if selected {
+                                    if ui.visuals().dark_mode {
+                                        Color32::from_rgb(31, 42, 27)
+                                    } else {
+                                        Color32::from_rgb(232, 242, 222)
+                                    }
+                                } else {
+                                    panel_color(ui)
+                                })
+                                .corner_radius(6)
+                                .inner_margin(10)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let checkbox = ui.checkbox(&mut selected, "");
+                                        let mut changed = checkbox.changed();
+                                        if found.value.is_search {
+                                            if let Some(ThumbnailState::Ready(texture)) =
+                                                thumbnails.get(&entry.thumbnail)
+                                            {
+                                                let thumbnail = ui.add(
+                                                    egui::Image::new((
+                                                        texture.id(),
+                                                        Vec2::new(112., 63.),
+                                                    ))
+                                                    .corner_radius(4)
+                                                    .sense(egui::Sense::click()),
+                                                );
+                                                if thumbnail.clicked() {
+                                                    selected = !selected;
+                                                    changed = true;
+                                                }
+                                            } else {
+                                                let (rect, response) = ui.allocate_exact_size(
+                                                    Vec2::new(112., 63.),
+                                                    egui::Sense::click(),
+                                                );
+                                                if response.clicked() {
+                                                    selected = !selected;
+                                                    changed = true;
+                                                }
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    4,
+                                                    Color32::from_rgb(38, 43, 38),
+                                                );
+                                                ui.painter().text(
+                                                    rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    "♫",
+                                                    FontId::proportional(24.),
+                                                    ACCENT,
+                                                );
+                                            }
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.set_width(ui.available_width());
+                                            let title = if entry.display_title.is_empty() {
+                                                &entry.title
+                                            } else {
+                                                &entry.display_title
+                                            };
+                                            let label = ui.add(
+                                                egui::Label::new(RichText::new(title).strong())
+                                                    .wrap()
+                                                    .sense(egui::Sense::click()),
+                                            );
+                                            if label.clicked() {
+                                                selected = !selected;
+                                                changed = true;
+                                            }
+                                            checkbox.labelled_by(label.id);
+                                            let channel = if !entry.channel.is_empty() {
+                                                &entry.channel
+                                            } else if !entry.artist.is_empty() {
+                                                &entry.artist
+                                            } else {
+                                                &entry.source
+                                            };
+                                            let duration = if entry.duration > 0. {
+                                                time(entry.duration)
+                                            } else {
+                                                "Duração não informada".into()
+                                            };
+                                            small(ui, &format!("{channel}  ·  {duration}"));
+                                        });
+                                        if changed {
+                                            if selected {
+                                                found.selected.insert(index);
+                                            } else {
+                                                found.selected.remove(&index);
+                                            }
+                                        }
+                                    });
+                                });
+                            ui.add_space(4.);
+                        });
+                    }
                 }
             });
-        if !open {
-            self.link_open = false;
-            self.analysis_cancel.store(true, Ordering::Relaxed);
-        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            let count: usize = self.found.iter().map(|found| found.selected.len()).sum();
+            ui.label(if count == 0 {
+                "Marque as músicas que você quer baixar.".into()
+            } else {
+                format!("{count} selecionada(s)")
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        count > 0,
+                        egui::Button::new(RichText::new("Adicionar à fila").color(Color32::BLACK))
+                            .fill(ACCENT),
+                    )
+                    .clicked()
+                {
+                    self.add_found();
+                }
+            });
+        });
     }
     fn edit_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut edit) = self.edit.take() else {
@@ -1449,7 +1776,7 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.events();
+        self.events(ctx);
         self.refresh();
         let mut visuals = if self.state.settings.theme == "light" {
             egui::Visuals::light()
@@ -1508,7 +1835,8 @@ impl eframe::App for App {
                         small(
                             ui,
                             &format!(
-                                "Pretinho Audio 2.0  •  {} em andamento",
+                                "Pretinho Audio {}  ·  {} em andamento",
+                                env!("CARGO_PKG_VERSION"),
                                 self.engine.active_count()
                             ),
                         );
@@ -1524,7 +1852,7 @@ impl eframe::App for App {
                 View::Settings => self.settings(ui),
                 View::About => self.about(ui),
             });
-        self.link_dialog(ctx);
+
         self.edit_dialog(ctx);
         self.confirmations(ctx);
         self.welcome(ctx);
@@ -1553,7 +1881,20 @@ impl eframe::App for App {
         }
         if let Some(path) = self.smoke.clone() {
             self.smoke_frame += 1;
-            if self.smoke_frame == 5 {
+            if self.smoke_frame >= 5
+                && !self.smoke_requested
+                && !self.analysis_busy
+                && (self
+                    .thumbnails
+                    .values()
+                    .all(|state| !matches!(state, ThumbnailState::Loading))
+                    || self.smoke_started.elapsed() > Duration::from_secs(100))
+            {
+                self.smoke_requested = true;
+                println!(
+                    "UI_SMOKE {}",
+                    serde_json::json!({"results":self.found.iter().map(|found|found.value.entries.len()).sum::<usize>(),"thumbnails":self.thumbnails.len(),"loadedThumbnails":self.thumbnails.values().filter(|state|matches!(state,ThumbnailState::Ready(_))).count(),"discoveryError":self.discovery_error.is_some()})
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
             for event in ctx.input(|i| i.events.clone()) {
@@ -1669,13 +2010,6 @@ fn card(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui)) {
         .inner_margin(19)
         .show(ui, draw);
 }
-fn stat(ui: &mut egui::Ui, n: usize, label: &str) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new(n.to_string()).size(24.).strong());
-        small(ui, label);
-    });
-    ui.add_space(24.);
-}
 fn size(n: u64) -> String {
     if n > 1048576 {
         format!("{:.1} MiB", n as f64 / 1048576.)
@@ -1771,10 +2105,149 @@ fn waveform(ui: &mut egui::Ui) {
     }
 }
 
+fn read_clipboard() -> Result<String, String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.get_text())
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    fn discovery_engine() -> (tempfile::TempDir, Arc<Engine>) {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = pretinho_audio::engine::Tools::from_dir(&dir.path().join("missing-tools"));
+        let engine = Engine::new(dir.path().join("state"), tools).unwrap();
+        let mut settings = engine.snapshot().settings;
+        settings.output_dir = dir.path().join("music");
+        engine.configure(settings).unwrap();
+        engine.onboard().unwrap();
+        (dir, engine)
+    }
+
+    fn search_fixture() -> Inspection {
+        discovery::search_results(&serde_json::json!({"entries":[
+            {"id":"aqz-KE-bpKQ","ie_key":"Youtube","title":"Primeira música","channel":"Primeiro canal","duration":120},
+            {"id":"YE7VzlLtp-4","ie_key":"Youtube","title":"Segunda música","channel":"Segundo canal","duration":180}
+        ]}),"música").unwrap()
+    }
+
+    #[test]
+    fn choosing_a_search_result_adds_only_the_checked_video() {
+        let (_dir, engine) = discovery_engine();
+        let (previous, _) = engine
+            .add(vec![Entry {
+                url: "https://example.com/already-queued".into(),
+                title: "Já estava na fila".into(),
+                ..Default::default()
+            }])
+            .unwrap();
+        let mut harness = Harness::new_eframe(|cc| App::new(cc, engine.clone(), None));
+        harness.set_size(Vec2::new(950., 650.));
+        harness.run_steps(3);
+        harness.state_mut().selected = previous.iter().cloned().collect();
+        harness.state_mut().open_link("música".into());
+        let generation = harness.state().generation;
+        harness
+            .state()
+            .tx
+            .send(Event::Inspected(generation, Ok(search_fixture())))
+            .unwrap();
+        harness.run_steps(3);
+        assert!(harness.state().found[0].selected.is_empty());
+        assert_eq!(engine.snapshot().jobs.len(), 1);
+        harness.get_by_label("Segunda música").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().found[0].selected, HashSet::from([1]));
+        harness.get_by_label("Adicionar à fila").click();
+        harness.run_steps(3);
+        let state = engine.snapshot();
+        assert_eq!(state.jobs.len(), 2);
+        assert_eq!(state.jobs[1].entry.media_id, "YE7VzlLtp-4");
+        assert!(state.jobs[1].entry.playlist.is_empty());
+        assert_eq!(state.jobs[1].status, Status::Paused);
+        assert_eq!(
+            harness.state().selected,
+            HashSet::from([state.jobs[1].id.clone()])
+        );
+        assert!(!harness.state().selected.contains(&previous[0]));
+        assert!(!harness.state().link_open);
+        engine.shutdown();
+    }
+
+    #[test]
+    fn typing_a_song_and_pressing_enter_uses_youtube_search() {
+        let (_dir, engine) = discovery_engine();
+        let mut harness = Harness::new_eframe(|cc| App::new(cc, engine.clone(), None));
+        harness.set_size(Vec2::new(1280., 830.));
+        harness.state_mut().focus_search = true;
+        harness.run_steps(3);
+        harness
+            .get_by_label("Link ou nome da música")
+            .type_text("Daft Punk Get Lucky");
+        harness.run_steps(3);
+        assert_eq!(harness.state().url, "Daft Punk Get Lucky");
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(harness.state().link_open);
+        assert!(harness.state().searching_youtube);
+        assert!(engine.snapshot().jobs.is_empty());
+        engine.shutdown();
+    }
+
+    #[test]
+    fn clipboard_button_handles_failure_and_starts_link_lookup_without_downloading() {
+        let (_dir, engine) = discovery_engine();
+        let mut harness = Harness::new_eframe(|cc| App::new(cc, engine.clone(), None));
+        harness.set_size(Vec2::new(1280., 830.));
+        harness.run_steps(3);
+        harness.state_mut().url = "Minha pesquisa".into();
+        harness.state_mut().clipboard_reader = || Err("clipboard unavailable".into());
+        harness.get_by_label("Colar link").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().url, "Minha pesquisa");
+        assert!(!harness.state().link_open);
+        harness.state_mut().clipboard_reader = || Ok("texto sem link".into());
+        harness.get_by_label("Colar link").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().url, "Minha pesquisa");
+        harness.state_mut().clipboard_reader = || Ok("  https://example.com/audio  ".into());
+        harness.get_by_label("Colar link").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().url, "https://example.com/audio");
+        assert!(harness.state().link_open);
+        assert!(!harness.state().searching_youtube);
+        assert!(engine.snapshot().jobs.is_empty());
+        engine.shutdown();
+    }
+
+    #[test]
+    fn cancelled_search_cannot_replace_results_and_advanced_actions_remain_available() {
+        let (_dir, engine) = discovery_engine();
+        let mut harness = Harness::new_eframe(|cc| App::new(cc, engine.clone(), None));
+        harness.set_size(Vec2::new(1280., 830.));
+        harness.run_steps(3);
+        harness.get_by_label("Mais opções").click();
+        harness.run_steps(3);
+        harness.get_by_label("Importar links TXT/CSV");
+        harness.get_by_label("Exportar CSV");
+        harness.get_by_label("Adicionar vários links");
+        harness.state_mut().open_link("busca anterior".into());
+        let old_generation = harness.state().generation;
+        harness.state_mut().open_link("nova busca".into());
+        harness
+            .state()
+            .tx
+            .send(Event::Inspected(old_generation, Ok(search_fixture())))
+            .unwrap();
+        harness.run_steps(3);
+        assert!(harness.state().found.is_empty());
+        assert_eq!(harness.state().url, "nova busca");
+        assert!(engine.snapshot().jobs.is_empty());
+        engine.shutdown();
+    }
 
     #[test]
     fn onboarding_preferences_and_invalid_link_through_real_widgets() {
@@ -1799,7 +2272,7 @@ mod tests {
         harness.get_by_label("Usar esta pasta e começar").click();
         harness.run_steps(3);
         assert!(engine.snapshot().onboarded);
-        harness.get_by_label("⚙   Preferências").click();
+        harness.get_by_label("Preferências").click();
         harness.run_steps(3);
         assert!(matches!(harness.state().view, View::Settings));
         harness.get_by_label("Claro").scroll_to_me();
@@ -1812,12 +2285,9 @@ mod tests {
         assert!(!harness.ctx.style().visuals.dark_mode);
         harness.get_by_label("Fila de downloads").click();
         harness.run_steps(3);
-        harness.get_by_label("+  Adicionar link").click();
-        harness.run_steps(3);
-        assert!(harness.state().link_open);
         harness.state_mut().url = "file:///not-allowed".into();
         harness.run_steps(2);
-        harness.get_by_label("Analisar links").click();
+        harness.get_by_label("Buscar").click();
         harness.run_steps(2);
         for _ in 0..100 {
             thread::sleep(Duration::from_millis(10));
@@ -1827,7 +2297,7 @@ mod tests {
             }
         }
         assert!(!harness.state().analysis_busy);
-        assert!(harness.state().messages.iter().any(|(_, _, error)| *error));
+        assert!(harness.state().discovery_error.is_some());
         assert!(engine.snapshot().jobs.is_empty());
         engine.shutdown();
     }
@@ -1871,7 +2341,7 @@ mod tests {
         let mut harness = Harness::new_eframe(|cc| App::new(cc, engine.clone(), None));
         harness.set_size(Vec2::new(1280., 830.));
         harness.run_steps(3);
-        harness.get_by_label("▶  Iniciar fila").click();
+        harness.get_by_label("Baixar fila").click();
         harness.run_steps(2);
         let started = Instant::now();
         while engine.job(&ids[0]).unwrap().status != Status::Completed {
